@@ -362,15 +362,11 @@ struct Pasted {
     /// Which names were one by a merge when it was written: one alias
     /// then, either may be meant after the merge's Undo.
     then: [usize; 6],
-    /// The document it answers, and where that document was then.
+    /// The document it answers.
     document: usize,
-    place: Option<String>,
-    /// It was saved while its document was there.
-    saved_there: bool,
-    /// Its document moved before it was saved: its tokens were read in
-    /// another table, where its aliases may be other names' (#1527
-    /// Decision 57), so nothing is judged of the reply saved.
-    read_elsewhere: bool,
+    /// Whom its document's copies for AI had sent each alias for when it
+    /// was written: only those can it answer.
+    handed: HashMap<String, BTreeSet<usize>>,
 }
 
 /// What one sequence knows from outside the app.
@@ -776,10 +772,6 @@ impl Run<'_> {
                     view.update_in(self.cx, |view, window, cx| {
                         view.paste_ai_response(&PasteAiResponse, window, cx)
                     });
-                    // Its save is queued before any move after it.
-                    if let Some(pasted) = self.world.replies.last_mut() {
-                        pasted.saved_there = true;
-                    }
                 }
             }
             Close | Reopen => {
@@ -1717,14 +1709,12 @@ impl Run<'_> {
         let tag = self.world.replies.len();
         let then = self.same_anywhere();
         let names = self.world.documents[document].names.to_vec();
-        let place = self.place(document);
+        let handed = self.handed(document);
         (self.world.replies).push(Pasted {
             names,
             then,
             document,
-            place,
-            saved_there: false,
-            read_elsewhere: false,
+            handed,
         });
         Some(written_with(&format!("Reply {tag}"), &slots))
     }
@@ -1866,40 +1856,9 @@ impl Run<'_> {
         self.world.seen = Some((places, pairs, notice));
     }
 
-    /// Where `document` is stored: its Project, `None` when Unfiled.
-    fn place(&mut self, document: usize) -> Option<String> {
-        let id = self.world.documents[document].id.to_string();
-        (self.places().into_iter())
-            .find(|(of, _)| *of == id)
-            .and_then(|(_, project)| project)
-    }
-
-    /// A box's reply saved where it was filled is judged as saved; one
-    /// whose document moved first was read elsewhere.
-    fn follow_boxes(&mut self) {
-        for tag in 0..self.world.replies.len() {
-            let pasted = self.world.replies[tag].clone();
-            if pasted.saved_there || pasted.read_elsewhere {
-                continue;
-            }
-            if self.place(pasted.document) != pasted.place {
-                self.world.replies[tag].read_elsewhere = true;
-                continue;
-            }
-            let saved = self.view(pasted.document).is_some_and(|view| {
-                view.read_with(self.cx, |view, _| {
-                    tag_of(view.reply.text()).is_ok_and(|t| t == tag)
-                        && view.reply.unsaved().is_none()
-                })
-            });
-            self.world.replies[tag].saved_there = saved;
-        }
-    }
-
     /// What must hold after every step.
     fn check(&mut self) -> Result<(), String> {
         self.follow_places();
-        self.follow_boxes();
         // First, so a merge the Project took counts for the names below.
         self.check_merges()?;
         for document in 0..DOCUMENTS.len() {
@@ -1932,16 +1891,13 @@ impl Run<'_> {
                 &known,
             )?;
             self.world.reached.aliases += usize::from(!map.is_empty());
+            // A box moved since it was filled keeps the names it was
+            // pasted for, or leaves an alias unrecognized: never another
+            // name (#1781).
             if let Some((reply, restored)) = self.boxed(document) {
-                // The box restores from its document's table as it is
-                // now: moved since it was filled, its aliases may be
-                // other names' there (#1527 Decision 57).
-                let filled = self.world.replies[tag_of(&reply)?].place.clone();
-                if filled == self.place(document) {
-                    self.world.reached.boxed += 1;
-                    self.check_reply(BOX, &reply, &restored)
-                        .map_err(|why| format!("document {document}'s {why}"))?;
-                }
+                self.world.reached.boxed += 1;
+                self.check_reply(BOX, &reply, &restored)
+                    .map_err(|why| format!("document {document}'s {why}"))?;
             }
         }
         // What the Vault restores waits for the open documents' writes: a
@@ -2046,24 +2002,70 @@ impl Run<'_> {
         let Pasted {
             names,
             then,
-            read_elsewhere,
+            handed,
             ..
         } = self.world.replies[tag_of(text)?].clone();
-        if read_elsewhere && what != BOX {
-            return Ok(());
-        }
         // A saved reply lives where it was saved, not where its document is
         // now: merges anywhere count.
         let now = self.same_anywhere();
         // A reply's token may name no one: a Forget since, or an alias the
         // review gave up (#1548), leaves it unrecognized, never wrong.
         let none = BTreeSet::new();
+        let slots = slots_of(text)?;
         for (at, truth) in names.iter().enumerate() {
+            // An alias its document handed out before the reply was
+            // written answers those copies (#1781): it means whom they
+            // sent it for, whoever holds it now, or no one where they
+            // disagree.
+            let sent: Vec<usize> = (slots.get(at).and_then(|(_, slot)| handed.get(*slot)))
+                .map_or(Vec::new(), |sent| sent.iter().copied().collect());
+            let one = |same: &[usize; 6]| sent.iter().all(|p| same[*p] == same[sent[0]]);
+            if !one(&now) && !one(&then) {
+                if let Some((_, slot)) = slots_of(restored)?.get(at)
+                    && name_in(slot)?.is_some()
+                {
+                    return Err(format!(
+                        "{what} names {slot} where its copies disagreed: {text:?} restored to {restored:?}"
+                    ));
+                }
+                continue;
+            }
+            let truth = sent.first().unwrap_or(truth);
             let slot =
                 |same: &[usize; 6]| check_slot(what, text, restored, at, *truth, same, &none);
             slot(&now).or_else(|_| slot(&then))?;
         }
         Ok(())
+    }
+
+    /// Whom `document`'s copies for AI so far sent each alias for, as
+    /// [`NAMES`] by the primary wording in its table now.
+    fn handed(&mut self, document: usize) -> HashMap<String, BTreeSet<usize>> {
+        let vault = vault(&self.tabs, self.cx);
+        let id = self.world.documents[document].id.to_string();
+        let Ok(handoffs) = vault.handoffs(&id) else {
+            return HashMap::new();
+        };
+        let owner = match vault.document(&id).ok().and_then(|d| d.project) {
+            Some(project) => mdoc_vault::Owner::Project(project),
+            None => mdoc_vault::Owner::Document(id.clone()),
+        };
+        let Ok(table) = vault.names(&owner).map(|door| door.table()) else {
+            return HashMap::new();
+        };
+        let mut handed: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        let sent = handoffs.iter().filter(|handoff| !handoff.moved);
+        for alias in sent.flat_map(|handoff| &handoff.aliases) {
+            let person = (alias.name.as_deref())
+                .and_then(|name| table.primary(name))
+                .and_then(|at| table.name(&at.name)?.wordings[at.wording as usize].clone())
+                .and_then(|wording| NAMES.iter().position(|(name, _)| *name == wording));
+            handed
+                .entry(alias.alias.clone())
+                .or_default()
+                .extend(person);
+        }
+        handed
     }
 }
 
