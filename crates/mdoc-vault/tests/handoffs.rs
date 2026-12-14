@@ -1,0 +1,312 @@
+//! What a Document handed out to AI (#1776), through the Vault's public
+//! interface: across a move and a restart, the name an alias meant when it
+//! left stays apart from the name the destination gives that alias; Forget
+//! and deletion leave nothing to restore.
+mod common;
+
+use common::{Folder, Person, new_document, new_project, person};
+use mdoc_pii::names::{NameRef, Names};
+use mdoc_pii::saved::v3::{SavedApplied, SavedReview};
+use mdoc_vault::{Owner, Vault, VaultError};
+use std::ops::Range;
+
+/// A Ready Document of `project` holding `text`, each of `applied`
+/// replaced as that name's first wording.
+fn ready(vault: &Vault, project: &str, text: &str, applied: &[(Range<usize>, &str)]) -> String {
+    let new = new_document(Some(project), "Letter", text);
+    let id = vault.create_document(new).unwrap().id;
+    let table = vault
+        .names(&Owner::Project(project.into()))
+        .unwrap()
+        .table();
+    let applied = (applied.iter().enumerate())
+        .map(|(at, (range, name))| SavedApplied {
+            id: at as u64 + 1,
+            range: range.clone(),
+            name: NameRef {
+                name: name.to_string(),
+                wording: (table.name(name).unwrap().wordings.iter())
+                    .position(Option::is_some)
+                    .unwrap() as _,
+            },
+        })
+        .collect::<Vec<_>>();
+    let review = SavedReview {
+        next_id: applied.len() as u64 + 1,
+        applied,
+        ..Default::default()
+    };
+    set_ready(vault, &id, Some(review));
+    id
+}
+
+/// Saved Ready, scanned, with `review` when given.
+fn set_ready(vault: &Vault, id: &str, review: Option<SavedReview>) {
+    vault
+        .update_document(id, |d| {
+            if let Some(review) = review {
+                d.review = Some(review);
+            }
+            d.scanned = true;
+            d.set_ready(true);
+        })
+        .unwrap();
+}
+
+/// The id of the name holding `alias` in `owner`'s table.
+fn holder(vault: &Vault, owner: &Owner, alias: &str) -> String {
+    vault.names(owner).unwrap().alias_holder(alias).unwrap()
+}
+
+/// A Ready "PERSON_1 signed." in a Project where Anna Petrova is
+/// `PERSON_1`; the Document's id, the Project's and Anna's.
+fn letter(vault: &Vault) -> (String, String, String) {
+    let project = new_project(vault, "Petrova", &[person("PERSON_1", &["Anna Petrova"])]).id;
+    let anna = holder(vault, &Owner::Project(project.clone()), "PERSON_1");
+    let letter = ready(vault, &project, "PERSON_1 signed.", &[(0..8, &anna)]);
+    (letter, project, anna)
+}
+
+/// The id `alias` read when Document `id` handed it out, as it reads now.
+fn handed(vault: &Vault, id: &str, alias: &str) -> Option<String> {
+    let handoffs = vault.handoffs(id).unwrap();
+    let mut read = (handoffs.iter().flat_map(|handoff| &handoff.aliases))
+        .filter(|handed| handed.alias == alias)
+        .map(|handed| handed.name.clone());
+    let first = read.next().expect("handed out");
+    assert!(read.all(|other| other == first), "one name per alias");
+    first
+}
+
+/// The wording `id` restores to in `owner`'s table; `None`: nothing.
+fn restores(vault: &Vault, owner: &Owner, id: &str) -> Option<String> {
+    let table = vault.names(owner).unwrap().table();
+    let primary = table.primary(id)?;
+    let name = table.name(&primary.name)?;
+    name.wordings[primary.wording as usize].clone()
+}
+
+/// #1774 Q1: after a move into a Project where Bob Hart is `PERSON_1`, and
+/// a restart, the `PERSON_1` the letter handed out is still Anna, never
+/// the destination's Bob.
+#[test]
+fn a_handed_out_alias_keeps_its_name_across_a_move_and_a_restart() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, from, _) = letter(&vault);
+    let sent = vault.hand_out(&letter).unwrap();
+    assert!(sent.ends_with("PERSON_1 signed."));
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+    drop(vault);
+
+    let vault = folder.open();
+    let there = Owner::Project(to);
+    let bob = vault
+        .names(&there)
+        .unwrap()
+        .alias_holder("PERSON_1")
+        .unwrap();
+    let anna = handed(&vault, &letter, "PERSON_1").expect("Anna came with the letter");
+    assert_ne!(anna, bob);
+    assert_eq!(
+        restores(&vault, &there, &anna).as_deref(),
+        Some("Anna Petrova")
+    );
+    assert_eq!(restores(&vault, &there, &bob).as_deref(), Some("Bob Hart"));
+    let handoffs = vault.handoffs(&letter).unwrap();
+    assert_eq!(handoffs[0].project.as_deref(), Some(from.as_str()));
+}
+
+/// A name only a handoff still uses (the letter no longer mentions Anna)
+/// comes with the move, so a late reply to the text sent still restores.
+#[test]
+fn a_name_only_a_handoff_uses_comes_with_a_move() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    vault.hand_out(&letter).unwrap();
+    vault
+        .update_document(&letter, |d| {
+            d.markdown = "Signed.".into();
+            d.review = None;
+        })
+        .unwrap();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    let anna = handed(&vault, &letter, "PERSON_1").expect("Anna came with the handoff");
+    assert_eq!(
+        restores(&vault, &Owner::Project(to), &anna).as_deref(),
+        Some("Anna Petrova")
+    );
+}
+
+/// Forget where the letter is now: its handed-out alias restores nothing
+/// from that moment, and it never falls to the alias's holder there.
+#[test]
+fn forget_stops_a_handed_out_alias_restoring_at_once() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    vault.hand_out(&letter).unwrap();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+    let there = Owner::Project(to);
+    let anna = handed(&vault, &letter, "PERSON_1").unwrap();
+
+    vault.names(&there).unwrap().forget(&anna).unwrap();
+    assert_eq!(handed(&vault, &letter, "PERSON_1"), Some(anna.clone()));
+    assert_eq!(restores(&vault, &there, &anna), None);
+}
+
+/// Forgotten before a move, a name only a handoff uses does not come: no
+/// id, no wording of it reaches the destination, and its alias names no
+/// one there.
+#[test]
+fn a_name_forgotten_before_a_move_does_not_come_for_a_handoff() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, from, anna) = letter(&vault);
+    vault.hand_out(&letter).unwrap();
+    vault
+        .update_document(&letter, |d| {
+            d.markdown = "Signed.".into();
+            d.review = None;
+        })
+        .unwrap();
+    let source = Owner::Project(from);
+    vault.names(&source).unwrap().forget(&anna).unwrap();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    assert_eq!(handed(&vault, &letter, "PERSON_1"), None);
+    let table = vault.names(&Owner::Project(to)).unwrap().table();
+    let wordings = (table.names.iter()).flat_map(|name| name.wordings.iter().flatten());
+    assert!(
+        wordings
+            .into_iter()
+            .all(|wording| wording != "Anna Petrova")
+    );
+}
+
+/// Deleting the Document deletes what it handed out: no file of it stays.
+#[test]
+fn deleting_a_document_deletes_its_handoffs() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    vault.hand_out(&letter).unwrap();
+    assert_eq!(vault.handoffs(&letter).unwrap().len(), 1);
+
+    vault.delete_document(&letter).unwrap();
+    assert!(matches!(
+        vault.handoffs(&letter),
+        Err(VaultError::NotFound { .. })
+    ));
+    assert!(
+        folder
+            .files()
+            .keys()
+            .all(|path| !path.starts_with(folder.root.join("docs"))
+                || !path.to_string_lossy().contains(&letter))
+    );
+}
+
+/// Codex on #1796, P1: an applied `PERSON_1` decides what it names, even
+/// where a longer custom alias (`PERSON_1-staff`, Boris's) runs over it or
+/// underscores hug it; Boris's wording never comes with a move.
+#[test]
+fn a_replaced_occurrence_records_its_own_name_whatever_surrounds_it() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let staff = Person {
+        custom: true,
+        ..person("PERSON_1-staff", &["Boris Ivanov"])
+    };
+    let from = new_project(
+        &vault,
+        "Petrova",
+        &[person("PERSON_1", &["Anna Petrova"]), staff],
+    )
+    .id;
+    let anna = holder(&vault, &Owner::Project(from.clone()), "PERSON_1");
+    let text = "PERSON_1-staff wrote; _PERSON_1_ signed.";
+    let at = text.rfind("PERSON_1_").unwrap();
+    let letter = ready(&vault, &from, text, &[(0..8, &anna), (at..at + 8, &anna)]);
+    vault.hand_out(&letter).unwrap();
+    let handoffs = vault.handoffs(&letter).unwrap();
+    assert!(
+        handoffs[0]
+            .aliases
+            .iter()
+            .all(|handed| handed.alias == "PERSON_1")
+    );
+
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+    let there = Owner::Project(to);
+    let moved = handed(&vault, &letter, "PERSON_1").unwrap();
+    assert_eq!(
+        restores(&vault, &there, &moved).as_deref(),
+        Some("Anna Petrova")
+    );
+    let table = vault.names(&there).unwrap().table();
+    let wordings = (table.names.iter()).flat_map(|name| name.wordings.iter().flatten());
+    assert!(
+        wordings
+            .into_iter()
+            .all(|wording| wording != "Boris Ivanov")
+    );
+}
+
+/// Codex on #1796, P3: `PERSON_1` handed out for Anna before a move and for
+/// Bob after it stay two handoffs, each with its own name and Project,
+/// across a restart.
+#[test]
+fn two_handoffs_of_one_alias_keep_their_own_names_and_projects() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let people = [
+        person("PERSON_1", &["Anna Petrova"]),
+        person("PERSON_2", &["Bob Hart"]),
+    ];
+    let from = new_project(&vault, "Petrova", &people).id;
+    let source = Owner::Project(from.clone());
+    let (anna, bob) = (
+        holder(&vault, &source, "PERSON_1"),
+        holder(&vault, &source, "PERSON_2"),
+    );
+    let text = "PERSON_1 met PERSON_2.";
+    let letter = ready(&vault, &from, text, &[(0..8, &anna), (13..21, &bob)]);
+    vault.hand_out(&letter).unwrap();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+    set_ready(&vault, &letter, None);
+    let sent = vault.hand_out(&letter).unwrap();
+    drop(vault);
+
+    let vault = folder.open();
+    let there = Owner::Project(to.clone());
+    let handoffs = vault.handoffs(&letter).unwrap();
+    assert_eq!(handoffs.len(), 2);
+    assert_eq!(handoffs[0].project.as_deref(), Some(from.as_str()));
+    assert_eq!(handoffs[1].project.as_deref(), Some(to.as_str()));
+    let read = |at: usize| {
+        let handoff = &handoffs[at];
+        let handed = handoff
+            .aliases
+            .iter()
+            .find(|handed| handed.alias == "PERSON_1");
+        handed.and_then(|handed| handed.name.clone()).unwrap()
+    };
+    assert!(sent.ends_with("PERSON_1."), "Bob is PERSON_1 there: {sent}");
+    assert_eq!(
+        restores(&vault, &there, &read(0)).as_deref(),
+        Some("Anna Petrova")
+    );
+    assert_eq!(
+        restores(&vault, &there, &read(1)).as_deref(),
+        Some("Bob Hart")
+    );
+}

@@ -12,7 +12,7 @@ use super::{ProjectLink, Workspace};
 use crate::{
     document::DocumentView,
     review::refusal::{Refusal, Step},
-    shelf::{self, OpenTab, Outbound, ShelfDocument, ShelfKey, StoredDocument},
+    shelf::{self, OpenTab, Outbound, ShelfDocument, ShelfKey, StoredDocument, Withheld},
 };
 use gpui::{App, Context, Window};
 use mdoc_pii::restore::Restorable;
@@ -147,6 +147,30 @@ impl Workspace {
         Some(checked(vault.text_for_ai(document.as_str())))
     }
 
+    /// Row `key`'s document as it leaves now, at an exit only: the Vault's
+    /// outbound check again, with the aliases its text carries recorded as
+    /// a handoff (`Vault::hand_out`, #1776). A record that can't be
+    /// written withholds the text as [`Withheld::Unrecorded`], never as a
+    /// review to finish. `None` outside the Vault, where a row is never
+    /// ready.
+    pub(crate) fn hand_out(&self, key: &ShelfKey, cx: &App) -> Option<Result<String, Withheld>> {
+        let vault = self.vault.vault()?;
+        let handed = match key {
+            ShelfKey::Tab(id) => match self.tabs.get(*id)?.view()?.read(cx).session.document.id() {
+                Some(DocumentId::Vault(document)) => vault.hand_out(document.as_str()),
+                _ => return None,
+            },
+            ShelfKey::Document(id) => vault.hand_out(id.as_str()),
+        };
+        Some(handed.map_err(|error| match error {
+            VaultError::NotReady(readiness) => Withheld::Refused(readiness),
+            VaultError::ExcludedFromAi | VaultError::NotFound { .. } | VaultError::InvalidId => {
+                Withheld::Refused(mdoc_vault::Readiness::NotReviewed)
+            }
+            _ => Withheld::Unrecorded,
+        }))
+    }
+
     /// The name row `key`'s document leaves under as a drag's file,
     /// nothing of its title (#1208): its `Vault::share_name`. `None` outside
     /// the Vault, where a tab is never ready.
@@ -244,8 +268,18 @@ impl Workspace {
         let outcome = match (self.shelf_row(&ShelfKey::Tab(id), cx))
             .or_else(|| self.unlisted_tab_row(id, cx))
         {
-            Some(row) => match (row.text_for_ai(), row.readiness) {
-                (Some(text), _) => Ok(text.to_owned()),
+            Some(mut row) => match (row.text_for_ai(), row.readiness) {
+                (Some(_), _) => {
+                    let handed = (self.hand_out(&row.key, cx))
+                        .unwrap_or(Err(Withheld::Refused(NOT_IN_VAULT)));
+                    let unrecorded = handed == Err(Withheld::Unrecorded);
+                    row.handed_out(handed);
+                    match row.text_for_ai() {
+                        Some(text) => Ok(text.to_owned()),
+                        None if unrecorded => Err(Refusal::unrecorded()),
+                        None => Err(Refusal::of(row.readiness, row.scanned, false)),
+                    }
+                }
                 (None, shelf::Readiness::Checking)
                     if self.document_writer.busy() || view.read(cx).finding_names() =>
                 {
@@ -322,6 +356,9 @@ impl Workspace {
             })
     }
 }
+
+/// Why a row outside the Vault may not leave: it never is ready.
+const NOT_IN_VAULT: mdoc_vault::Readiness = mdoc_vault::Readiness::NotReviewed;
 
 /// What `Vault::text_for_ai` said, as the shelf shows it: a document that
 /// can't be checked can't leave.
