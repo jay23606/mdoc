@@ -136,6 +136,34 @@ pub fn carry(
             || wording.own.is_some()
             || wording.managed
     };
+    // A find still pending on a wording that is of no use comes as a find
+    // of no name, as a fresh detection does: no wording of the table it
+    // leaves enters the one it joins (#1781), and the name the text shows
+    // stays to decide, so nothing counts the document Ready with it (#1820,
+    // seed 1001001). One an applied occurrence names comes with that name.
+    // As at an open there: one of a name forgotten since goes, and one
+    // whose wording was erased since goes with discovery to look again.
+    let mut unnamed = review.clone();
+    for wording in &mut unnamed.wordings {
+        let applied = |r: &NameRef| review.applied.iter().any(|applied| applied.name == *r);
+        let Some(name) = (wording.name.as_ref())
+            .filter(|r| pending.contains(&wording.id) && !applied(r))
+            .filter(|r| from.standing(&r.name) == Standing::Live)
+        else {
+            continue;
+        };
+        if in_use(wording) {
+            continue;
+        }
+        if spelling(name).is_none() {
+            unnamed.awaiting_discovery = true;
+            continue;
+        }
+        let category = from.name(&name.name).map(|name| name.category);
+        wording.category = wording.category.or(category);
+        wording.name = None;
+    }
+    let review = &unnamed;
     let refs: Vec<NameRef> = (review.wordings.iter())
         .filter(|wording| in_use(wording))
         .flat_map(|wording| {
