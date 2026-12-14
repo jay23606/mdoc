@@ -806,6 +806,9 @@ pub struct EditorState {
     /// block's first + last rows and the current drop boundary (a row index;
     /// `== rows` drops at the document end).
     line_drag: Option<(usize, usize, usize)>,
+    /// `content_gen` when the gutter drag started: its rows name that text,
+    /// so a drop after any change since is cancelled.
+    line_drag_gen: u64,
     /// The row whose gutter grip the pointer hovers (mirrors prepaint's
     /// computation) — tracked so hover changes repaint the grip.
     grip_hover_row: Option<usize>,
@@ -940,6 +943,7 @@ impl EditorState {
             shape_caches: ShapeCaches::default(),
             shape_band: std::cell::Cell::new(None),
             line_drag: None,
+            line_drag_gen: 0,
             grip_hover_row: None,
             table_scroll_x: std::collections::HashMap::new(),
             table_thumbs: Vec::new(),
@@ -1344,6 +1348,17 @@ impl EditorState {
 
     /// Window-space bounds of the last painted layout, for hosts that handle
     /// clicks around the text (e.g. below its last line).
+    /// Whether the text changed since the last paint. The per-paint layout
+    /// (`wrapped`, `line_tops`, the hit rects, …) then still describes the
+    /// old text: its rows and columns can lie past the end of the new one, so
+    /// nothing may be hit-tested against it until the next paint. Input does
+    /// arrive in that window: a host handling a link click with `set_text`
+    /// gets the mouse-up before the repaint, and events queue behind a slow
+    /// frame.
+    pub(crate) fn layout_is_stale(&self) -> bool {
+        self.last_paint_gen != self.content_gen
+    }
+
     pub fn painted_bounds(&self) -> Option<Bounds<Pixels>> {
         self.last_bounds
     }
@@ -1659,7 +1674,9 @@ impl EditorState {
     /// Where Up/Down take the caret (or a selection's head): through a table
     /// cell's own rows, then the next table row, else the next visual row.
     fn vertical_step(&mut self, dir: i32, window: &mut Window) -> VerticalStep {
-        if self.caret_in_table() {
+        // Table navigation reads the painted table; while that paint predates
+        // the text, move by logical lines (see `move_vertical`).
+        if self.caret_in_table() && !self.layout_is_stale() {
             let goal = self
                 .cell_goal
                 .filter(|&(at, generation, _)| {
@@ -2005,6 +2022,14 @@ impl EditorState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Every hit-test below reads the last paint. If the text changed
+        // since, a row or rect from it can point past the new document (an
+        // index out of bounds, in a callback that can't unwind) or at the
+        // wrong line (a checkbox toggling another task): drop the press; the
+        // repaint the change already requested is one frame away.
+        if self.layout_is_stale() {
+            return;
+        }
         self.cell_goal = None;
         if self.annotation_revision == self.content_gen
             && !event.modifiers.shift
@@ -2310,6 +2335,11 @@ impl EditorState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Hover and drag tracking hit-test the last paint; skip the move
+        // while that paint predates the text (see `on_mouse_down`).
+        if self.layout_is_stale() {
+            return;
+        }
         let annotation = if self.annotation_revision == self.content_gen {
             self.annotation_bounds
                 .iter()
@@ -2512,6 +2542,11 @@ impl EditorState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Same as the left press: no hit-testing against a paint that
+        // predates the text.
+        if self.layout_is_stale() {
+            return;
+        }
         // Right-click on an inline image: Word-style object menu (Delete) — the
         // row renders as a picture, there's no text under the pointer to edit.
         // Only for real `![](src)` rows: mermaid/math rasters share the widget
@@ -3041,6 +3076,11 @@ impl EditorState {
     /// Land the grabbed block at boundary `t` — one undoable splice of the
     /// span between the block and the target, caret seated on the block.
     fn apply_line_drag(&mut self, bs: usize, be: usize, t: usize, cx: &mut Context<Self>) {
+        // The drag's rows name the text it started on; an edit since (an
+        // undo, a host's `set_text`) would move other lines.
+        if self.line_drag_gen != self.content_gen {
+            return;
+        }
         let starts = self.line_starts();
         let n = starts.len();
         if bs >= n || be >= n || (t >= bs && t <= be + 1) {
@@ -3236,7 +3276,11 @@ impl EditorState {
             scroll.set_offset(offset);
             window.refresh();
         }
-        // Hit-test against the last paint, shifted by this step's scroll.
+        // Hit-test against the last paint, shifted by this step's scroll;
+        // skip the hit while that paint predates the text.
+        if self.layout_is_stale() {
+            return true;
+        }
         let at = point(mouse.x, mouse.y - (offset.y - before));
         let (target, upstream) = self.caret_hit(at, window);
         if target != self.cursor_offset() {
@@ -3294,9 +3338,11 @@ impl EditorState {
     /// (x) across the run, and whether it ends its row (upstream affinity: the
     /// goal is past the end of a row that broke inside a word). Falls back to
     /// logical-line movement before the first paint (when no wrapped layout is
-    /// cached yet).
+    /// cached yet) and between a content change and the paint that follows it.
     fn move_vertical(&mut self, dir: i32) -> (usize, bool) {
-        if self.wrapped.is_empty() {
+        // A layout older than the text is no better than none: its rows can
+        // lie past the end of the document.
+        if self.wrapped.is_empty() || self.layout_is_stale() {
             return (self.vertical_offset(dir), false);
         }
         let (row, col) = self.row_col(self.cursor_offset());

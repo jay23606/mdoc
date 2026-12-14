@@ -967,10 +967,18 @@ impl EntityInputHandler for EditorState {
             self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        // The selection inside a composition counts UTF-16 units from the
+        // start of `new_text`, not of the document (Windows sends the IME
+        // caret this way; AppKit's `setMarkedText` defines it so too). Read
+        // against the document it landed mid-character once the composed
+        // text was multi-byte, and the next edit's slice aborted the app on
+        // the first Japanese keystroke.
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|r| r.start + range.start..r.end + range.start)
+            .map(|r| {
+                range.start + utf16_to_byte(new_text, r.start)
+                    ..range.start + utf16_to_byte(new_text, r.end)
+            })
             .unwrap_or_else(|| {
                 let caret = range.start + new_text.len();
                 caret..caret
@@ -1023,8 +1031,24 @@ impl EntityInputHandler for EditorState {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.layout_is_stale() {
+            return None;
+        }
         Some(self.offset_to_utf16(self.index_for_mouse_position(point)))
     }
+}
+
+/// `utf16` code units into `text`, as a byte offset: clamped to
+/// `text.len()`, and never inside a character.
+fn utf16_to_byte(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        if units >= utf16 {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
 }
 
 /// The byte range of `old` that differs from `new` (after the longest common
@@ -1261,5 +1285,188 @@ mod tests {
             editor.copy(&Copy, window, cx);
             assert_eq!(cx.read_from_clipboard().unwrap().metadata(), None);
         });
+    }
+
+    /// Japanese input after existing text: AppKit and Windows report the
+    /// caret inside a composition in UTF-16 units of the composed text. Read
+    /// against the document it landed inside か, and the next edit's slice
+    /// aborted the app on the first keystroke.
+    #[gpui::test]
+    fn ime_composition_caret_counts_within_the_composed_text(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(EditorState::new);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("abc", cx);
+            editor.set_cursor(3, cx);
+            // "ka" composes か with the caret after it: 1..1 of the composition.
+            editor.replace_and_mark_text_in_range(None, "か", Some(1..1), window, cx);
+            assert_eq!(editor.text(), "abcか");
+            assert_eq!(editor.selection(), 6..6);
+            editor.replace_and_mark_text_in_range(None, "かな", Some(2..2), window, cx);
+            assert_eq!(editor.text(), "abcかな");
+            assert_eq!(editor.selection(), 9..9);
+            editor.replace_text_in_range(None, "仮名", window, cx);
+            // Typing on after the commit edits at the caret.
+            editor.replace_text_in_range(None, "!", window, cx);
+            assert_eq!(editor.text(), "abc仮名!");
+        });
+    }
+
+    // Input between a content change and the next paint: hit-testing reads
+    // the layout the last paint left, which still describes the old text.
+
+    /// Sixty short lines, so a press low in the note lands on a row that a
+    /// shorter replacement no longer has.
+    fn sixty_lines() -> String {
+        (0..60).map(|i| format!("Line {i}\n")).collect()
+    }
+
+    fn paint(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// An editor showing `text`, painted once, and the window position of the
+    /// painted text at `offset`.
+    fn painted_at<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        text: &str,
+        offset: usize,
+    ) -> (
+        gpui::Entity<EditorState>,
+        Point<Pixels>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (editor, cx) = cx.add_window_view(EditorState::new);
+        editor.update_in(cx, |e, window, cx| {
+            e.set_text(text, cx);
+            e.set_cursor(offset, cx);
+            e.focus(window, cx);
+        });
+        paint(cx);
+        let caret = editor
+            .read_with(cx, |e, _| e.caret_bounds())
+            .expect("the caret was painted");
+        let position = point(caret.left() + px(2.), caret.top() + caret.size.height / 2.);
+        (editor, position, cx)
+    }
+
+    /// Runs `act` on the editor and delivers a left click at `position` in the
+    /// same update, before anything can repaint.
+    fn click_before_paint(
+        editor: &gpui::Entity<EditorState>,
+        position: Point<Pixels>,
+        act: impl FnOnce(&mut EditorState, &mut Window, &mut Context<EditorState>),
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| act(e, window, cx));
+            for event in [
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                }),
+            ] {
+                window.dispatch_event(event, cx);
+            }
+        });
+    }
+
+    /// A host opening another note with `set_text` (from a link click, say)
+    /// and a click arriving before the repaint: the click lands on a row the
+    /// new note doesn't have. Once painted, the same click counts again.
+    #[gpui::test]
+    fn a_click_after_set_text_waits_for_the_new_layout(cx: &mut gpui::TestAppContext) {
+        let text = sixty_lines();
+        let (editor, position, cx) = painted_at(cx, &text, text.find("Line 40").unwrap());
+        click_before_paint(&editor, position, |e, _, cx| e.set_text("a\nb", cx), cx);
+        editor.update_in(cx, |e, window, cx| {
+            assert!(e.selection().end <= e.text().len());
+            e.replace_text_in_range(None, "!", window, cx);
+        });
+        assert!(editor.read_with(cx, |e, _| e.text().contains('!')));
+        paint(cx);
+        click_before_paint(&editor, position, |_, _, _| {}, cx);
+        // Below the note: the start of its last row.
+        let last_row = editor.read_with(cx, |e, _| e.text().rfind('\n').unwrap() + 1);
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.selection()),
+            last_row..last_row
+        );
+    }
+
+    /// The editor's own edit path: an edit that keeps the line count but
+    /// shortens every line, then a click where a long line's end was. The
+    /// caret must not land past the new text.
+    #[gpui::test]
+    fn a_click_after_an_edit_shortens_lines_stays_in_the_text(cx: &mut gpui::TestAppContext) {
+        let text: String = (0..30)
+            .map(|i| format!("Line {i} with a long tail of words\n"))
+            .collect();
+        let (editor, position, cx) = painted_at(cx, &text, text.rfind("words").unwrap());
+        click_before_paint(
+            &editor,
+            position,
+            |e, window, cx| {
+                let all = e.text().encode_utf16().count();
+                e.replace_text_in_range(Some(0..all), &"x\n".repeat(30), window, cx);
+            },
+            cx,
+        );
+        editor.update_in(cx, |e, window, cx| {
+            e.replace_text_in_range(None, "y", window, cx);
+            assert_eq!(e.text(), "x\n".repeat(30) + "y");
+        });
+    }
+
+    /// Down right after an edit removed every row below the caret: the
+    /// painted rows below are gone.
+    #[gpui::test]
+    fn arrow_keys_after_an_edit_walk_the_new_text(cx: &mut gpui::TestAppContext) {
+        let text = sixty_lines();
+        let (editor, _, cx) = painted_at(cx, &text, 0);
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                let all = e.text().encode_utf16().count();
+                e.replace_text_in_range(Some(0..all), "x", window, cx);
+            });
+            window.dispatch_action(Box::new(crate::Down), cx);
+        });
+        assert_eq!(editor.read_with(cx, |e, _| e.selection()), 1..1);
+        cx.update(|window, cx| window.dispatch_action(Box::new(crate::Up), cx));
+        assert_eq!(editor.read_with(cx, |e, _| e.selection()), 0..0);
+    }
+
+    /// The same in a table: Down from a body cell right after the note was
+    /// replaced, before the table's painted rows are gone.
+    #[gpui::test]
+    fn arrow_keys_after_replacing_a_table_walk_the_new_text(cx: &mut gpui::TestAppContext) {
+        let text = "| one | two |\n| --- | --- |\n| red | blue |\n| green | grey |\n";
+        let (editor, cx) = cx.add_window_view(EditorState::new);
+        editor.update_in(cx, |e, window, cx| {
+            e.set_markdown_style(crate::markdown_syntax::search_style(), cx);
+            e.set_text(text, cx);
+            e.set_cursor(text.find("red").unwrap(), cx);
+            e.focus(window, cx);
+        });
+        paint(cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                let all = e.text().encode_utf16().count();
+                e.replace_text_in_range(Some(0..all), "x", window, cx);
+            });
+            window.dispatch_action(Box::new(crate::Down), cx);
+        });
+        assert_eq!(editor.read_with(cx, |e, _| e.selection()), 1..1);
     }
 }
