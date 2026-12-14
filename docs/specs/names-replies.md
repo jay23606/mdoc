@@ -136,3 +136,31 @@ pub struct HandedAlias { pub alias: String, pub name: Option<NameId> }
 - Promote to Document restores the reply as above; promoted into Unfiled,
   the new document's table starts with the names the reply's tokens
   restore, admitted with `admit` ([names-moves.md](names-moves.md)).
+
+## Naming an alias in one reply
+
+#1785, #1774 Q7. A token that restores no one can be given a name in its
+reply alone.
+
+- `Vault::reply_choices(reply, alias)` offers each live group of the
+  reply's owner table once, under the wording it restores as, in the
+  table's order; only names of the alias's category when it is a
+  generated one. Never a forgotten name, a name merged into another, or
+  another table's name.
+- `Vault::assign_reply_alias(reply, alias, name)` writes `name` on that
+  reply's tokens of `alias` (any spelling of a generated alias) that
+  restore no one, under the write lock. It is then a binding like any
+  other: an edit keeps it, a move translates it, Forget undoes it. The
+  table, handoffs and other replies stay as they were.
+- It refuses, writing nothing, a name `reply_choices` does not offer, and
+  an alias that restores someone wherever the reply has it.
+- One key groups a reply's spellings, for the assignment and for
+  reading (`restore::alias_key`): text a name holds as written, current
+  or earlier, forgotten included, is its own alias unless it is the
+  canonical `PERSON_n` form; any other spelling of a generated alias is
+  that alias. An edit's spelling of a generated alias the reply binds
+  takes that binding, unless the reply binds it to two names.
+- Desktop: a click on a red token on the Reply page or in a box's Reply
+  view opens the menu, a box's only after its draft is saved, as a writer
+  job; the choice names that reply by its id. iOS: the Reply pane's
+  Who is button. Leave unresolved stores nothing.

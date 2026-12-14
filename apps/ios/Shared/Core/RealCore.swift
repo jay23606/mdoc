@@ -1429,6 +1429,20 @@ final class RealSession: DocumentSession, @unchecked Sendable {
         return snapshot()
     }
 
+    /// The names `alias` may be given in saved reply `reply`.
+    func replyChoices(_ reply: ReplyID, alias: String) throws -> [AliasChoice] {
+        let choices = try core { try library.vault.replyChoices(id: reply.rawValue, alias: alias) }
+        return choices.map { AliasChoice(id: $0.name, wording: $0.wording) }
+    }
+
+    /// `alias` reads `name` in saved reply `reply`, and the pane restores
+    /// it so when it shows it.
+    func assignReplyAlias(_ reply: ReplyID, alias: String, name: String) throws -> DocumentSnapshot {
+        _ = try core { try library.vault.assignReplyAlias(id: reply.rawValue, alias: alias, name: name) }
+        library.noteChange()
+        return snapshot()
+    }
+
     // MARK: Notes (#1091 Decision 3)
 
     func notes() -> String {
