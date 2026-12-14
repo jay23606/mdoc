@@ -45,9 +45,43 @@ struct MenuBar {
     shelf: Option<WindowHandle<ShelfView>>,
     companion: Option<WindowHandle<CompanionView>>,
     note: Option<WindowHandle<NoteView>>,
+    opening: Opening,
 }
 
 impl Global for MenuBar {}
+
+/// The popups opening now, one token each. GPUI opens a window from a
+/// task, so a close or a reveal can come first: it clears the token, and
+/// the window that lands then is closed instead of kept.
+#[derive(Default)]
+struct Opening {
+    next: u64,
+    shelf: Option<u64>,
+    companion: Option<u64>,
+    note: Option<u64>,
+}
+
+/// Which popup an [`Opening`] token is for.
+type Slot = fn(&mut Opening) -> &mut Option<u64>;
+
+/// Start opening the popup in `slot`; its token.
+fn begin(slot: Slot, cx: &mut App) -> u64 {
+    let opening = &mut cx.global_mut::<MenuBar>().opening;
+    opening.next += 1;
+    let token = opening.next;
+    *slot(opening) = Some(token);
+    token
+}
+
+/// Whether the open with `token` is still wanted; it ends either way.
+fn finish(slot: Slot, token: u64, cx: &mut App) -> bool {
+    let current = slot(&mut cx.global_mut::<MenuBar>().opening);
+    let wanted = *current == Some(token);
+    if wanted {
+        *current = None;
+    }
+    wanted
+}
 
 /// Start following the setting for `workspace`, the app's one workspace;
 /// `note_shown` says the first-close note has shown before.
@@ -65,6 +99,7 @@ pub(crate) fn install(
         shelf: None,
         companion: None,
         note: None,
+        opening: Opening::default(),
     });
     set_enabled(enabled, cx);
 }
@@ -233,6 +268,9 @@ pub(crate) fn close_companion(cx: &mut App) {
 
 /// Close the first-close note if it shows.
 pub(crate) fn close_note(cx: &mut App) {
+    if cx.try_global::<MenuBar>().is_some() {
+        cx.global_mut::<MenuBar>().opening.note = None;
+    }
     let Some(note) = cx
         .try_global::<MenuBar>()
         .is_some()
@@ -288,9 +326,13 @@ fn carry_out(effect: MenuBarEffect, cx: &mut App) {
         // note once that is done.
         MenuBarEffect::ShowNote => cx.defer(open_note),
         MenuBarEffect::CloseShelf => {
+            // A shelf still opening counts as open: it closes as it lands.
+            let opening = cx.global_mut::<MenuBar>().opening.shelf.take();
             let shelf = cx.global_mut::<MenuBar>().shelf.take();
             if let Some(shelf) = shelf {
                 let _ = shelf.update(cx, |_, window, _| window.remove_window());
+            }
+            if shelf.is_some() || opening.is_some() {
                 cx.global_mut::<MenuBar>()
                     .state
                     .shelf_closed(Instant::now());
@@ -323,6 +365,7 @@ fn carry_out(effect: MenuBarEffect, cx: &mut App) {
             cx.defer(open_companion);
         }
         MenuBarEffect::CloseCompanion => {
+            cx.global_mut::<MenuBar>().opening.companion = None;
             let companion = cx.global_mut::<MenuBar>().companion.take();
             cx.global_mut::<MenuBar>().state.companion_closed();
             if let Some(companion) = companion {
@@ -483,39 +526,57 @@ fn open_note(cx: &mut App) {
     let Some(workspace) = cx.try_global::<MenuBar>().map(|bar| bar.workspace) else {
         return;
     };
-    let opened = try_open_note(workspace, cx);
-    if opened {
-        let _ = workspace.update(cx, |workspace, _, cx| {
-            workspace.update_general(|general| general.menu_bar_note_shown = true, cx)
-        });
-    } else {
+    let Some(opening) = try_open_note(workspace, cx) else {
         cx.global_mut::<MenuBar>().state.note_pending(true);
-    }
+        return;
+    };
+    let token = begin(|o| &mut o.note, cx);
+    cx.spawn(async move |cx| {
+        let note = opening.await;
+        cx.update(|cx| {
+            if cx.try_global::<MenuBar>().is_none() {
+                return;
+            }
+            let wanted = finish(|o| &mut o.note, token, cx);
+            match note {
+                Ok(note) if wanted && note.update(cx, |_, _, _| ()).is_ok() => {
+                    cx.global_mut::<MenuBar>().note = Some(note);
+                    let _ = workspace.update(cx, |workspace, _, cx| {
+                        workspace.update_general(|general| general.menu_bar_note_shown = true, cx)
+                    });
+                }
+                // The window came back (or another note opened) first: it
+                // was never seen, so the next close tries again.
+                Ok(note) if !wanted => {
+                    let _ = note.update(cx, |_, window, _| window.remove_window());
+                    cx.global_mut::<MenuBar>().state.note_pending(true);
+                }
+                // It failed to open, or closed as it opened.
+                _ => cx.global_mut::<MenuBar>().state.note_pending(true),
+            }
+        });
+    })
+    .detach();
 }
 
-/// Open the note window; whether it opened.
-fn try_open_note(workspace: WindowHandle<Workspace>, cx: &mut App) -> bool {
-    let Some((display_id, anchor)) = item_anchor(cx) else {
-        return false;
-    };
-    let Some(display) = cx.find_display(display_id) else {
-        return false;
-    };
-    let Ok(theme) = workspace.read(cx).map(|workspace| workspace.theme_cell()) else {
-        return false;
-    };
+/// Start opening the note window; `None` if it cannot open.
+fn try_open_note(
+    workspace: WindowHandle<Workspace>,
+    cx: &mut App,
+) -> Option<gpui::Task<gpui::Result<WindowHandle<NoteView>>>> {
+    let (display_id, anchor) = item_anchor(cx)?;
+    let display = cx.find_display(display_id)?;
+    let theme = workspace
+        .read(cx)
+        .ok()
+        .map(|workspace| workspace.theme_cell())?;
     close_note(cx);
     let bounds = popup_bounds(anchor, popup_area(&*display), NOTE_WIDTH, NOTE_HEIGHT);
-    let note = cx.open_window(popup_options(bounds, display_id), |window, cx| {
-        cx.new(|cx| NoteView::new(workspace, theme, window, cx))
-    });
-    match note {
-        Ok(note) => {
-            cx.global_mut::<MenuBar>().note = Some(note);
-            true
-        }
-        Err(_) => false,
-    }
+    Some(
+        cx.open_window(popup_options(bounds, display_id), move |window, cx| {
+            cx.new(|cx| NoteView::new(workspace, theme, window, cx))
+        }),
+    )
 }
 
 /// The companion under the item, where the shelf would sit, never taking
@@ -525,24 +586,49 @@ fn open_companion(cx: &mut App) {
     if cx.try_global::<MenuBar>().is_none() {
         return;
     }
-    let opened = try_open_companion(cx);
-    let wanted = cx.global::<MenuBar>().state.companion_open;
-    match opened {
-        // Closed again before it opened (a second click, the preview off).
-        Some(companion) if !wanted => {
-            cx.global_mut::<MenuBar>().companion = None;
-            let _ = companion.update(cx, |_, window, _| window.remove_window());
-        }
-        Some(companion) => cx.global_mut::<MenuBar>().companion = Some(companion),
-        None => cx.global_mut::<MenuBar>().state.companion_closed(),
+    // Already open, or opening: a click and a delivery in one turn.
+    let bar = cx.global::<MenuBar>();
+    if bar.companion.is_some() || bar.opening.companion.is_some() {
+        return;
     }
+    let Some(opening) = try_open_companion(cx) else {
+        cx.global_mut::<MenuBar>().state.companion_closed();
+        return;
+    };
+    let token = begin(|o| &mut o.companion, cx);
+    cx.spawn(async move |cx| {
+        let opened = opening.await.ok();
+        cx.update(|cx| {
+            if cx.try_global::<MenuBar>().is_none() {
+                return;
+            }
+            // Not current: a close and a newer open came since, and that
+            // open is the one that decides.
+            let current = finish(|o| &mut o.companion, token, cx);
+            let wanted = current && cx.global::<MenuBar>().state.companion_open;
+            match opened {
+                // Closed again before it opened (a second click, the preview off).
+                Some(companion) if !wanted => {
+                    let _ = companion.update(cx, |_, window, _| window.remove_window());
+                }
+                Some(companion) if companion.update(cx, |_, _, _| ()).is_ok() => {
+                    cx.global_mut::<MenuBar>().companion = Some(companion);
+                    // A delivery while it opened found no window to refresh:
+                    // it reads the workspace now.
+                    let _ = companion.update(cx, |view, window, cx| view.refresh(window, cx));
+                }
+                // It failed to open, or closed as it opened.
+                _ if current => cx.global_mut::<MenuBar>().state.companion_closed(),
+                _ => {}
+            }
+        });
+    })
+    .detach();
 }
 
-fn try_open_companion(cx: &mut App) -> Option<WindowHandle<CompanionView>> {
-    // Already open: a click and a delivery in one turn.
-    if let Some(open) = cx.global::<MenuBar>().companion {
-        return Some(open);
-    }
+fn try_open_companion(
+    cx: &mut App,
+) -> Option<gpui::Task<gpui::Result<WindowHandle<CompanionView>>>> {
     let (display_id, anchor) = item_anchor(cx)?;
     let display = cx.find_display(display_id)?;
     let workspace = cx.global::<MenuBar>().workspace;
@@ -553,17 +639,25 @@ fn try_open_companion(cx: &mut App) -> Option<WindowHandle<CompanionView>> {
     let height = crate::ai::companion::height(&content);
     let bounds = popup_bounds(anchor, popup_area(&*display), COMPANION_WIDTH, height);
     let max_height = popup_max_height(anchor, popup_area(&*display));
-    crate::ai::companion::open(bounds, display_id, cx, move |window, cx| {
-        cx.new(|cx| {
-            let mut companion = CompanionView::new(workspace, content, window, cx);
-            companion.fit_to_screen(bounds.size.height.as_f32(), max_height);
-            companion
-        })
-    })
-    .ok()
+    Some(crate::ai::companion::open(
+        bounds,
+        display_id,
+        cx,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut companion = CompanionView::new(workspace, content, window, cx);
+                companion.fit_to_screen(bounds.size.height.as_f32(), max_height);
+                companion
+            })
+        },
+    ))
 }
 
 fn open_shelf(cx: &mut App) {
+    // Opening already: a second click before it shows.
+    if cx.global::<MenuBar>().opening.shelf.is_some() {
+        return;
+    }
     let Some((display_id, anchor)) = item_anchor(cx) else {
         return;
     };
@@ -580,7 +674,7 @@ fn open_shelf(cx: &mut App) {
     };
     let bounds = popup_bounds(anchor, popup_area(&*display), SHELF_WIDTH, content.height());
     let max_height = popup_max_height(anchor, popup_area(&*display));
-    let shelf = cx.open_window(popup_options(bounds, display_id), |window, cx| {
+    let opening = cx.open_window(popup_options(bounds, display_id), move |window, cx| {
         cx.new(|cx| {
             let mut shelf = ShelfView::new(workspace, content, window, cx);
             // It follows its content from here, the picker and hint included.
@@ -588,9 +682,34 @@ fn open_shelf(cx: &mut App) {
             shelf
         })
     });
-    if let Ok(shelf) = shelf {
-        let bar = cx.global_mut::<MenuBar>();
-        bar.shelf = Some(shelf);
-        bar.state.shelf_opened();
-    }
+    let token = begin(|o| &mut o.shelf, cx);
+    // Open from now on: turning the item or the companion on, or a click,
+    // closes it as it would a shown one.
+    cx.global_mut::<MenuBar>().state.shelf_opened();
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            if cx.try_global::<MenuBar>().is_none() {
+                return;
+            }
+            let wanted = finish(|o| &mut o.shelf, token, cx);
+            match opened {
+                Ok(shelf) if wanted && shelf.update(cx, |_, _, _| ()).is_ok() => {
+                    cx.global_mut::<MenuBar>().shelf = Some(shelf);
+                }
+                // Closed before it opened (the window came back, Esc, the
+                // item or the companion turned on).
+                Ok(shelf) if !wanted => {
+                    let _ = shelf.update(cx, |_, window, _| window.remove_window());
+                }
+                // It failed to open, or closed as it opened.
+                _ if wanted => cx
+                    .global_mut::<MenuBar>()
+                    .state
+                    .shelf_closed(Instant::now()),
+                _ => {}
+            }
+        });
+    })
+    .detach();
 }
