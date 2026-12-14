@@ -1007,3 +1007,94 @@ fn a_copy_from_outside_whose_alias_spells_the_projects_names_no_one() {
     let from = mdoc_vault::SharedFrom::Document(letter);
     assert_eq!(restores_from(&vault, from, reply), reply);
 }
+
+/// #1824: Anna, `PERSON_1` in the letter's Project, was renamed `CLIENT`;
+/// the letter moved out, and a move brings no earlier alias (Decision 64),
+/// so its own table gave `PERSON_1` to Nina. Older text saying `PERSON_1`
+/// for Anna names no one, never Nina.
+#[test]
+fn an_earlier_alias_a_move_dropped_names_no_one_its_new_holder() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, project, anna) = letter(&vault);
+    let owner = Owner::Project(project.clone());
+    (vault.names(&owner).unwrap().rename(&anna, "CLIENT")).unwrap();
+    vault.move_document(&letter, None).unwrap();
+    let own = Owner::Document(letter.clone());
+    common::seed(&vault, &own, &[person("PERSON_1", &["Nina Bell"])]);
+
+    assert_eq!(reply_restores(&vault, &letter), "PERSON_1 agreed.");
+}
+
+/// Codex on #1824, P1: in the letter's Project the note's Nina showed as
+/// that Project's Nina, `WITNESS`; the move's Undo took her back to her
+/// own `PERSON_1`, and `WITNESS` later went to Carl. Text from the Project
+/// saying `WITNESS` names no one, never Carl.
+#[test]
+fn an_alias_its_group_showed_that_an_undo_drops_names_no_one_its_new_holder() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let nina = Person {
+        custom: true,
+        ..person("WITNESS", &["Nina Bell"])
+    };
+    let project = new_project(&vault, "Bell", &[nina]).id;
+    let note = unfiled_copied(&vault);
+    let moved = vault.move_document(&note, Some(&project)).unwrap();
+    vault.undo_move(&moved.undo).unwrap();
+    let carl = Person {
+        custom: true,
+        ..person("WITNESS", &["Carl Dunn"])
+    };
+    common::seed(&vault, &Owner::Document(note.clone()), &[carl]);
+
+    let reply = "WITNESS replied.";
+    let from = mdoc_vault::SharedFrom::Document(note);
+    assert_eq!(restores_from(&vault, from, reply), reply);
+}
+
+/// Codex on #1824, P1: the note's Nina, `PERSON_1`, joined the Project's
+/// Nina Bell there, who holds `PERSON_1` too; the note still shows it, as
+/// hers. After an Unmerge, a reply saved there restores the Project's
+/// Nina Bell, as its table read it, never the note's own name.
+#[test]
+fn an_alias_a_name_still_shows_through_its_group_reads_as_its_holder() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let bell = person("PERSON_1", &["Nina Bell", "Nina"]);
+    let project = new_project(&vault, "Bell", &[bell]).id;
+    let owner = Owner::Project(project.clone());
+    let bell = holder(&vault, &owner, "PERSON_1");
+    let note = (vault.create_document(new_document(None, "Note", "PERSON_1 wrote.")))
+        .unwrap()
+        .id;
+    let own = Owner::Document(note.clone());
+    common::seed(&vault, &own, &[person("PERSON_1", &["Nina"])]);
+    let applied = SavedApplied {
+        id: 1,
+        range: 0..8,
+        name: NameRef {
+            name: holder(&vault, &own, "PERSON_1"),
+            wording: 0,
+        },
+    };
+    let review = SavedReview {
+        next_id: 2,
+        applied: vec![applied],
+        ..Default::default()
+    };
+    set_ready(&vault, &note, Some(review));
+    vault.move_document(&note, Some(&project)).unwrap();
+    let from = mdoc_vault::SharedFrom::Document(note);
+    let reply = vault.save_shared_reply(&from, "Reply".into(), None, "PERSON_1 replied.".into());
+    let reply = reply.unwrap().id;
+    let names = vault.names(&owner).unwrap();
+    let joined = (names.table().names.iter())
+        .find(|name| name.id != bell && !name.forgotten())
+        .map(|name| name.id.clone())
+        .unwrap();
+    names.unmerge(&joined).unwrap();
+
+    let restored = vault.restore_reply(&reply).unwrap().text;
+    assert_eq!(restored, "Nina Bell replied.");
+}

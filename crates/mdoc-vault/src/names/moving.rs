@@ -87,7 +87,9 @@ pub fn carry(
     // A name its handoffs carried comes as a reply token's does, so a late
     // reply to that text still restores; a forgotten one never comes for
     // a handoff's sake, nor its wording (#1776).
-    for handoff in carried.handoffs {
+    // A move's own entry brings none: it guards aliases, and its names
+    // came for their text.
+    for handoff in (carried.handoffs.iter()).filter(|handoff| !handoff.moved) {
         for name in (handoff.aliases.iter()).filter_map(|alias| alias.name.as_ref()) {
             if from.standing(name) == Standing::Live && !named.contains(name) {
                 named.push(name.clone());
@@ -225,7 +227,8 @@ pub fn carry(
     let mut renumbered: BTreeSet<NameId> = BTreeSet::new();
     // Each alias the text showed for a name that another name holds
     // where it goes: text nobody recorded may not restore that other one
-    // (#1781). Only this move's collisions, each once.
+    // (#1781). Only this move's collisions, each once; below, the earlier
+    // aliases it drops.
     let mut collided: Vec<HandedAlias> = Vec::new();
     for applied in &review.applied {
         let id = match by.wordings.get(&applied.name) {
@@ -252,6 +255,29 @@ pub fn carry(
                 });
             }
             renumbered.insert(id);
+        }
+    }
+    // Each alias, current or earlier, a name had or showed (its group's)
+    // at the source that it shows no more there (Decision 64; an Undo's
+    // own alias back): older text with it may not restore whoever takes
+    // it later (#1824).
+    for name in &incoming.names {
+        let Some(is) = by.names.get(&name.id) else {
+            continue;
+        };
+        let group = from.shown_id(&name.id).filter(|shown| *shown != name.id);
+        let had = (std::iter::once(name.id.as_str()).chain(group))
+            .filter_map(|id| from.name(id))
+            .flat_map(|was| std::iter::once(&was.alias).chain(&was.earlier));
+        for had in had {
+            let kept = (to.alias_holder(had)).is_some_and(|at| to.shown_id(at) == to.shown_id(is));
+            if kept || collided.iter().any(|entry| entry.alias == *had) {
+                continue;
+            }
+            collided.push(HandedAlias {
+                alias: had.clone(),
+                name: (!name.forgotten).then(|| is.clone()),
+            });
         }
     }
     let mut review = review.clone();
