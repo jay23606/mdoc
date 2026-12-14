@@ -181,6 +181,8 @@ fn failed_cancelled_stale_and_superseded_scans_do_not_edit(cx: &mut gpui::TestAp
 fn prepare_applied(app: &mut DocumentView, source: &str, cx: &mut Context<DocumentView>) {
     app.editor.update(cx, |e, cx| e.set_text(source, cx));
     app.pii.reviewing = true;
+    // A scan's finds.
+    (app.pii).add_scan(mdoc_store::settings::PiiConfig::default());
     let detections: Vec<_> = source
         .match_indices("Anna")
         .chain(source.match_indices("Bob"))
@@ -316,6 +318,8 @@ fn share_counts_a_lone_first_name_left_after_apply(cx: &mut gpui::TestAppContext
         let source = "Павлова Марина Сергеевна подписала. Марина обратилась в суд.";
         app.editor.update(cx, |e, cx| e.set_text(source, cx));
         app.pii.reviewing = true;
+        // A scan's finds.
+        (app.pii).add_scan(mdoc_store::settings::PiiConfig::default());
         let full = "Павлова Марина Сергеевна".len();
         let detection = mdoc_pii::Detection {
             range: 0..full,

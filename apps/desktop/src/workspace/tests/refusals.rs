@@ -72,6 +72,8 @@ fn a_kept_name_is_refused(cx: &mut TestAppContext) {
             .map(|range| (lone.id, range.clone()))
             .collect();
         view.pii.review_mut().keep_mentions(mentions);
+        // The finds stand for a scan's (#1821).
+        (view.pii).add_scan(mdoc_store::settings::PiiConfig::default());
         view.review_changed(cx);
         view.apply_all_pii(&PiiApplyAll, window, cx);
     });
@@ -432,5 +434,36 @@ fn a_members_name_is_proposed_where_its_mark_was_cancelled(cx: &mut TestAppConte
     assert!(
         refused.is_some_and(|r| r.starts_with("1 known name")),
         "replaced there"
+    );
+}
+
+/// #1821: a name marked by hand and replaced does not count its document
+/// reviewed. Copy for AI refuses it as never scanned, and sends nothing,
+/// until a scan ran; then it copies as before.
+#[gpui::test]
+fn a_mark_by_hand_alone_is_not_reviewed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (tabs, cx) = boot(cx, Session::default());
+    cx.simulate_resize(size(px(1400.), px(850.)));
+    let path = dir.path().join("letter.md");
+    std::fs::write(&path, "Anna Petrova wrote about the lease.").unwrap();
+    tabs.update_in(cx, |tabs, window, cx| tabs.open_path(path, window, cx));
+    cx.run_until_parked();
+    let view = active(&tabs, cx);
+    view.update(cx, |view, _| view.pii.set_reviewing(true));
+    mark_by_hand(&view, cx, "Anna Petrova");
+    cx.dispatch_action(crate::review::PiiConfirm);
+    let (_, refused, copied) = leaves(&view, cx);
+    assert!(refused.is_some());
+    assert_eq!(copied, "before");
+
+    // A scan that finds no other name.
+    view.update(cx, |view, cx| view.scan_finding(Vec::new(), cx));
+    cx.run_until_parked();
+    let (_, refused, copied) = leaves(&view, cx);
+    assert_eq!(refused, None);
+    assert!(
+        copied.ends_with("PERSON_1 wrote about the lease."),
+        "{copied}"
     );
 }
