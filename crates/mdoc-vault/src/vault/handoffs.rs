@@ -17,11 +17,19 @@ use crate::{
     ObjectKind, VaultError, is_id,
     manifest::handoffs_path,
     names::{self, Owner},
-    records::{HandedAlias, Handoff},
+    records::{Document, HandedAlias, Handoff, SharedFrom},
     seal::{Unseal, read_limited},
 };
+use mdoc_pii::{
+    names::NameId,
+    restore::{Origin, generated_alias},
+};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io,
+};
 
 /// The file: handoffs oldest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +80,154 @@ impl Vault {
         Ok(self.handoffs_file(id)?.handoffs)
     }
 
+    /// Where a reply to text shared from `from` came from (#1781;
+    /// docs/specs/names-replies.md, Where an alias came from), read with
+    /// the table it restores from now, under `.lock`:
+    /// each alias the handoffs of that table's documents carried, with the
+    /// one name every handoff reads it as now, `None` where they disagree
+    /// or it names no one. A move's entry reads as its name while that
+    /// name holds the alias, else as no one, so text nobody recorded never
+    /// restores the name a move's collision gave that alias. It gives way
+    /// to its own document's copies of that alias, votes with every other
+    /// handoff, and counts for a reply from its own document or from its
+    /// Project as a whole.
+    pub fn reply_origin(&self, from: &SharedFrom) -> Result<Origin, VaultError> {
+        let _lock = self.access.lock_unless_held()?;
+        self.origin_locked(from)
+    }
+
+    /// [`Self::reply_origin`], `.lock` held.
+    pub(in crate::vault) fn origin_locked(&self, from: &SharedFrom) -> Result<Origin, VaultError> {
+        let owner = match from {
+            SharedFrom::Project(id) => Owner::Project(id.clone()),
+            SharedFrom::Document(id) => match self.load_record::<Document>(id)?.project {
+                Some(project) => Owner::Project(project),
+                None => Owner::Document(id.clone()),
+            },
+        };
+        let members: Vec<String> = match &owner {
+            Owner::Project(project) => {
+                self.rescan()?;
+                (self.documents_in(Some(project)).into_iter())
+                    .map(|summary| summary.id)
+                    .collect()
+            }
+            Owner::Document(id) => vec![id.clone()],
+        };
+        let table = names::read_table(&self.access, &owner)?;
+        let shown = |id: &str| table.shown_id(id).map(str::to_string);
+        // Each alias with the one name every vote reads it as, else none.
+        let vote = |into: &mut HashMap<String, Option<NameId>>, alias: String, name| {
+            (into.entry(alias))
+                .and_modify(|read| {
+                    if *read != name {
+                        *read = None;
+                    }
+                })
+                .or_insert(name);
+        };
+        let mut handed: HashMap<String, Option<NameId>> = HashMap::new();
+        for member in &members {
+            let handoffs = self.handoffs_file(member)?.handoffs;
+            // A document's move entry gives way only to its own copies of
+            // that alias: what it handed out says what its text meant.
+            let own: HashSet<&str> = (handoffs.iter().filter(|h| !h.moved))
+                .flat_map(|h| h.aliases.iter().map(|a| a.alias.as_str()))
+                .collect();
+            let mut votes: Vec<(String, Option<NameId>)> = Vec::new();
+            for handoff in &handoffs {
+                if !handoff.moved {
+                    votes.extend(
+                        handoff
+                            .aliases
+                            .iter()
+                            .map(|a| (a.alias.clone(), a.name.clone())),
+                    );
+                    continue;
+                }
+                // A move's entry speaks for its own document's text: a
+                // reply pasted into another member reads that member's.
+                if matches!(from, SharedFrom::Document(id) if id != member) {
+                    continue;
+                }
+                for alias in (handoff.aliases.iter()).filter(|a| !own.contains(a.alias.as_str())) {
+                    // It reads as its name only while that name holds the
+                    // alias again (an Undo); else as no one.
+                    let name = alias.name.clone().filter(|id| {
+                        let holder = table.alias_holder(&alias.alias);
+                        holder
+                            .and_then(shown)
+                            .is_some_and(|at| shown(id) == Some(at))
+                    });
+                    votes.push((alias.alias.clone(), name));
+                }
+            }
+            for (alias, name) in votes {
+                vote(&mut handed, alias, name);
+            }
+        }
+        Ok(Origin {
+            handed,
+            unread: false,
+        })
+    }
+
+    /// The places `markdown` was most likely shared from, by its
+    /// handoffs alone (#1781): the Projects and Unfiled documents whose
+    /// handoffs carried the most of the aliases it shows, at least one.
+    /// More than one is a tie nobody may guess through; none, a reply to
+    /// text no recorded handoff carried.
+    pub fn reply_places(&self, markdown: &str) -> Result<Vec<SharedFrom>, VaultError> {
+        let _lock = self.access.lock_unless_held()?;
+        self.rescan()?;
+        let mut places: Vec<(SharedFrom, Owner, Vec<String>)> = Vec::new();
+        for project in self.projects() {
+            let members = self.documents_in(Some(&project.id));
+            let members = members.into_iter().map(|d| d.id).collect();
+            let owner = Owner::Project(project.id.clone());
+            places.push((SharedFrom::Project(project.id), owner, members));
+        }
+        for document in self.documents_in(None) {
+            let owner = Owner::Document(document.id.clone());
+            places.push((
+                SharedFrom::Document(document.id.clone()),
+                owner,
+                vec![document.id],
+            ));
+        }
+        let mut best: (usize, Vec<SharedFrom>) = (0, Vec::new());
+        for (place, owner, members) in places {
+            let mut handed: HashSet<String> = HashSet::new();
+            for member in &members {
+                let file = self.handoffs_file(member)?;
+                let sent = file.handoffs.into_iter().filter(|h| !h.moved);
+                handed.extend(sent.flat_map(|h| h.aliases).map(|a| a.alias));
+            }
+            if handed.is_empty() {
+                continue;
+            }
+            // The aliases it shows, as the reply matcher reads them with
+            // that place's names: a loose spelling as its alias.
+            let table = names::read_table(&self.access, &owner)?;
+            let shown: HashSet<String> = (table.name_tokens(markdown).into_iter())
+                .filter_map(|token| markdown.get(token.start..token.end))
+                .flat_map(|written| [Some(written.to_string()), generated_alias(written)])
+                .flatten()
+                .collect();
+            // A handed alias the table no longer holds counts as written.
+            let shown = (handed.iter())
+                .filter(|alias| shown.contains(*alias) || shows(markdown, alias))
+                .count();
+            if shown > 0 && shown >= best.0 {
+                if shown > best.0 {
+                    best = (shown, Vec::new());
+                }
+                best.1.push(place);
+            }
+        }
+        Ok(best.1)
+    }
+
     fn record_handoff(
         &self,
         _lock: &WriteLock<'_>,
@@ -81,7 +237,8 @@ impl Vault {
     ) -> Result<(), VaultError> {
         let mut file = self.handoffs_file(document)?;
         let same = |handoff: &Handoff| {
-            handoff.project == project
+            !handoff.moved
+                && handoff.project == project
                 && handoff.aliases.len() == aliases.len()
                 && (aliases.iter()).all(|alias| handoff.aliases.contains(alias))
         };
@@ -92,6 +249,7 @@ impl Vault {
             id: crate::new_id()?,
             project,
             aliases,
+            moved: false,
         });
         let json = serde_json::to_vec(&file).map_err(io::Error::from)?;
         let path = handoffs_path(&self.root, document);
@@ -124,4 +282,14 @@ impl Vault {
             .map_err(|_| damaged())?;
         serde_json::from_slice(&plain).map_err(|_| damaged())
     }
+}
+
+/// Whether `markdown` shows `alias` as written, as a word of its own: no
+/// letter, digit or underscore right before or after it.
+fn shows(markdown: &str, alias: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    (markdown.match_indices(alias)).any(|(at, _)| {
+        !word(markdown[..at].chars().next_back())
+            && !word(markdown[at + alias.len()..].chars().next())
+    })
 }

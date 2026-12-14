@@ -289,6 +289,7 @@ fn two_handoffs_of_one_alias_keep_their_own_names_and_projects() {
     let vault = folder.open();
     let there = Owner::Project(to.clone());
     let handoffs = vault.handoffs(&letter).unwrap();
+    let handoffs: Vec<_> = handoffs.into_iter().filter(|h| !h.moved).collect();
     assert_eq!(handoffs.len(), 2);
     assert_eq!(handoffs[0].project.as_deref(), Some(from.as_str()));
     assert_eq!(handoffs[1].project.as_deref(), Some(to.as_str()));
@@ -309,4 +310,231 @@ fn two_handoffs_of_one_alias_keep_their_own_names_and_projects() {
         restores(&vault, &there, &read(1)).as_deref(),
         Some("Bob Hart")
     );
+}
+
+/// A reply to "PERSON_1 signed.", saved from Document `id` now, restored.
+fn reply_restores(vault: &Vault, id: &str) -> String {
+    let from = mdoc_vault::SharedFrom::Document(id.into());
+    let reply = vault
+        .save_shared_reply(&from, "Reply".into(), None, "PERSON_1 agreed.".into())
+        .unwrap();
+    vault.restore_reply(&reply.id).unwrap().text
+}
+
+/// #1781: text nobody recorded (copied before #1776, or as Markdown) that
+/// says `PERSON_1` for Anna, replied to after the letter moved into a
+/// Project where Bob Hart is `PERSON_1`, restores no one, never Bob;
+/// across a restart too.
+#[test]
+fn an_unrecorded_alias_a_move_gave_another_name_restores_no_one() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+    drop(vault);
+
+    let vault = folder.open();
+    let restored = reply_restores(&vault, &letter);
+    assert!(!restored.contains("Bob Hart"), "{restored}");
+    assert!(restored.contains("PERSON_1"), "{restored}");
+}
+
+/// The move's Undo gives Anna `PERSON_1` again: a reply to that text
+/// restores her.
+#[test]
+fn an_unrecorded_alias_restores_again_once_its_move_is_undone() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    let moved = vault.move_document(&letter, Some(&to)).unwrap();
+    vault.undo_move(&moved.undo).unwrap();
+
+    assert_eq!(reply_restores(&vault, &letter), "Anna Petrova agreed.");
+}
+
+/// Codex on #1799, P2 7: a recorded Copy for AI says `PERSON_1` was Anna,
+/// so after the move into Bob's `PERSON_1` Project a late reply restores
+/// her; the move's own entry speaks only for text nobody recorded.
+#[test]
+fn a_recorded_copy_still_restores_after_a_colliding_move() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    vault.hand_out(&letter).unwrap();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    assert_eq!(reply_restores(&vault, &letter), "Anna Petrova agreed.");
+}
+
+/// Codex on #1799, P1 2: a loose spelling of the collided alias restores
+/// no one either, never Bob.
+#[test]
+fn a_loose_spelling_of_a_collided_alias_restores_no_one() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    let from = mdoc_vault::SharedFrom::Document(letter.clone());
+    for text in ["PERSON-1 agreed.", "person 1 agreed."] {
+        let reply = vault
+            .save_shared_reply(&from, "Reply".into(), None, text.into())
+            .unwrap();
+        let restored = vault.restore_reply(&reply.id).unwrap().text;
+        assert!(!restored.contains("Bob Hart"), "{restored}");
+    }
+}
+
+/// Codex on #1799, P1 4: Anna forgotten before the move still leaves her
+/// `PERSON_1` naming no one where Bob holds it.
+#[test]
+fn a_forgotten_names_collided_alias_restores_no_one() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, from, anna) = letter(&vault);
+    vault
+        .names(&Owner::Project(from))
+        .unwrap()
+        .forget(&anna)
+        .unwrap();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    let restored = reply_restores(&vault, &letter);
+    assert!(!restored.contains("Bob Hart"), "{restored}");
+}
+
+/// Codex on #1799, P1 6: two Projects handed out `PERSON_1`; a reply with
+/// it inflected (`PERSON_1у`) ties them, never picks one.
+#[test]
+fn an_inflected_alias_two_places_handed_out_ties_them() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (first, _, _) = letter(&vault);
+    let (second, _, _) = letter(&vault);
+    vault.hand_out(&first).unwrap();
+    vault.hand_out(&second).unwrap();
+
+    let places = vault.reply_places("PERSON_1у согласна.").unwrap();
+    assert_eq!(places.len(), 2, "{places:?}");
+}
+
+/// Codex on #1799, P1 1: a proposal the Project made, still pending when
+/// the move is undone, goes with its wording: the document opens again,
+/// and so moves again.
+#[test]
+fn an_undone_move_leaves_a_review_that_opens() {
+    use mdoc_pii::saved::v3::{SavedMention, SavedWording};
+    let folder = Folder::new();
+    let vault = folder.open();
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    let bob = holder(&vault, &Owner::Project(to.clone()), "PERSON_1");
+    let text = "Bob Hart signed.";
+    let letter = vault
+        .create_document(new_document(None, "Letter", text))
+        .unwrap()
+        .id;
+    let moved = vault.move_document(&letter, Some(&to)).unwrap();
+    // The Project's names propose Bob, undetected, still pending.
+    let proposed = SavedWording {
+        id: 1,
+        name: Some(NameRef {
+            name: bob.clone(),
+            wording: 0,
+        }),
+        category: Some(mdoc_pii::Category::Person),
+        mentions: std::iter::once(0..8).collect(),
+        source: None,
+        keep: None,
+        keep_default: false,
+        priority: 0,
+        detected: false,
+        recognizer: None,
+        mid_sentence: false,
+        cues: None,
+        managed: false,
+        own: None,
+        seed: None,
+        automatic: false,
+        every_mention: false,
+        surname: false,
+    };
+    let review = SavedReview {
+        wordings: vec![proposed],
+        pending: vec![SavedMention {
+            id: 2,
+            wording: 1,
+            range: 0..8,
+        }],
+        next_id: 3,
+        ..Default::default()
+    };
+    (vault.update_document(&letter, |d| d.review = Some(review))).unwrap();
+    vault.undo_move(&moved.undo).unwrap();
+
+    vault.move_document(&letter, Some(&to)).unwrap();
+}
+
+/// Codex on #1799, P1 3: a reply's stored binding of `PERSON_1` to Anna
+/// stands where it is written after its Unfiled document joins a Project
+/// whose handoffs carried Boris's longer `PERSON_1-staff`: an edit keeps
+/// Anna (#1527 Decision 59).
+#[test]
+fn a_stored_binding_stands_before_a_longer_handed_out_alias() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let to = new_project(
+        &vault,
+        "Ivanov",
+        &[person("PERSON_1-staff", &["Boris Ivanov"])],
+    )
+    .id;
+    let boris = holder(&vault, &Owner::Project(to.clone()), "PERSON_1-staff");
+    let memo = ready(&vault, &to, "PERSON_1-staff wrote.", &[(0..14, &boris)]);
+    vault.hand_out(&memo).unwrap();
+
+    let letter = vault
+        .create_document(new_document(None, "Letter", "PERSON_1 signed."))
+        .unwrap()
+        .id;
+    let own = Owner::Document(letter.clone());
+    common::seed(&vault, &own, &[person("PERSON_1", &["Anna Petrova"])]);
+    let from = mdoc_vault::SharedFrom::Document(letter.clone());
+    let reply = vault
+        .save_shared_reply(&from, "Reply".into(), None, "PERSON_1-staff met.".into())
+        .unwrap();
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    let edited = vault
+        .update_shared_reply(
+            &reply.id,
+            &from,
+            "Reply".into(),
+            "PERSON_1-staff met again.".into(),
+        )
+        .unwrap();
+    let restored = vault.restore_reply(&edited.id).unwrap().text;
+    assert!(restored.starts_with("Anna Petrova"), "{restored}");
+}
+
+/// Independent read of d30f68f0, P1: another member's recorded copy of
+/// Bob's `PERSON_1` does not silence the letter's own move entry: they
+/// disagree, so a reply from the letter restores no one, never Bob.
+#[test]
+fn another_members_copy_does_not_silence_a_move_entry() {
+    let folder = Folder::new();
+    let vault = folder.open();
+    let (letter, _, _) = letter(&vault);
+    let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
+    let bob = holder(&vault, &Owner::Project(to.clone()), "PERSON_1");
+    let memo = ready(&vault, &to, "PERSON_1 wrote.", &[(0..8, &bob)]);
+    vault.hand_out(&memo).unwrap();
+    vault.move_document(&letter, Some(&to)).unwrap();
+
+    let restored = reply_restores(&vault, &letter);
+    assert!(!restored.contains("Bob Hart"), "{restored}");
 }

@@ -12,12 +12,11 @@ enum RestoreSheet {
 
     @MainActor
     static func make(
-        text: String?, store: () throws -> (store: any ReplyStore, sharedLast: RestorePlace?)
+        text: String?, store: () throws -> any ReplyStore
     ) -> RestoreSheet {
         guard let text else { return .noText }
         do {
-            let (store, sharedLast) = try store()
-            return .ready(RestoreViewModel(store: store, reply: text, sharedLast: sharedLast))
+            return .ready(RestoreViewModel(store: try store(), reply: text))
         } catch {
             return .failed(error.localizedDescription)
         }
@@ -27,9 +26,10 @@ enum RestoreSheet {
 /// Restores a shared AI reply in place for the Restore with mdoc extension,
 /// and saves it in the Vault for the app to list. It uses one place at a
 /// time, a Project or an Unfiled document, so aliases from different
-/// places never mix (ADR 0084's rule): the place of the last Copy for AI or
-/// Share unless the user picks another (#1091, the maintainer's (a)). It
-/// needs no model.
+/// places never mix (ADR 0084's rule): the one place whose copies for AI
+/// carried the reply's aliases, else the one the user picks; never a
+/// guess from the last copy or the order of places (#1781). It needs no
+/// model.
 @MainActor
 @Observable
 final class RestoreViewModel {
@@ -44,22 +44,22 @@ final class RestoreViewModel {
     /// The restored text shown was copied.
     private(set) var copied = false
 
-    init(store: any ReplyStore, reply: String, sharedLast: RestorePlace?) {
+    init(store: any ReplyStore, reply: String) {
         self.store = store
         self.reply = reply
-        places = store.places()
-        selected = Self.defaultPlace(sharedLast: sharedLast, in: places)
+        let places = store.places()
+        self.places = places
+        // Picked only when one place sent its aliases: with none or
+        // several, or where they went could not be read, the user picks.
+        let sent = Result { try store.sentFrom(reply).filter(places.contains) }
+        unread = (try? sent.get()) == nil
+        let only = (try? sent.get()).flatMap { $0.count == 1 ? $0.first : nil }
+        selected = only
         restore()
     }
 
-    /// The place of the last Copy for AI or Share while it is there, else
-    /// the first Project (pinned, then most recently updated), else the
-    /// first Unfiled document. A document shared from Unfiled that has
-    /// moved into a Project since is no longer a place of its own.
-    static func defaultPlace(sharedLast: RestorePlace?, in places: RestorePlaces) -> RestorePlace? {
-        if let sharedLast, places.contains(sharedLast) { return sharedLast }
-        return places.all.first
-    }
+    /// Where the reply's aliases went could not be read.
+    private let unread: Bool
 
     var selectedName: String? {
         selected.flatMap(places.name(of:))
@@ -76,7 +76,14 @@ final class RestoreViewModel {
     private func restore() {
         guard let selected else {
             result = nil
-            errorMessage = CoreError.noProject.errorDescription
+            errorMessage =
+                if places.isEmpty {
+                    CoreError.noProject.errorDescription
+                } else if unread {
+                    String(localized: "mdoc could not read where this text was copied from. Choose the Project or document it came from.")
+                } else {
+                    String(localized: "Choose the Project or document this text came from.")
+                }
             return
         }
         do {
