@@ -33,13 +33,10 @@ Terms are in [CONTEXT.md](../../CONTEXT.md).
   (pdf-inspector, #1563): by its words (one show operator's characters
   between spaces, an `/ActualText` span as one) and its word box, half a
   word under one box of one mark, a run too narrow to place its words
-  judged whole, and its bounds, which fail closed. A run is judged whole
-  and again in pieces between the pen gaps a `TJ` offset may split it at,
-  and a word either covers is out. A mark's quads cover
-  even when its `/Rect` can't be read. A square's `/RD` margins are read
-  both ways, the specification's and the converter's. A form field's value
-  goes whole when a mark covers its widget. A mark's own appearance text is
-  never the page's. The layer holds the same words as the Markdown on the
+  judged whole, and its bounds, which fail closed. A run is also judged in
+  pieces between `TJ` pen gaps. Quads cover even without a readable
+  `/Rect`; `/RD` is read both ways. A field's value goes whole when a mark
+  covers its widget; a mark's own appearance text never counts. The layer holds the same words as the Markdown on the
   converter's own fixtures (`tests/fixtures/visibility`, checked against
   its `expected.json` letter for letter). Paint is judged glyph by glyph, and
   may leave out more where it hides a glyph for certain; text that isn't
@@ -58,9 +55,9 @@ Terms are in [CONTEXT.md](../../CONTEXT.md).
   memory, and leaves a dark highlight drawn, because it is a cover. The
   file's own flags it keeps for the marks sit under a name drawn at random
   each run, so no file can supply them.
-- Paint is judged over the part of a glyph its clip lets show. Text
-  blended normally is judged by its colour at any opacity. A Type3 glyph
-  whose procedure paints nothing counts as invisible text.
+- Paint is judged over the part of a glyph its clip shows, text blended
+  normally by its colour at any opacity; a Type3 glyph painting nothing
+  counts as invisible.
 - Selection and Copy (#1561): drag, Shift-click, double- and triple-click,
   Select All. The viewer never writes the clipboard: off the UI thread,
   uncapped, it hands the host the text in draw order (pages joined by a
@@ -74,6 +71,21 @@ Terms are in [CONTEXT.md](../../CONTEXT.md).
   what was selected when asked, and drops itself if the clipboard was
   written since (`app/clipboard.rs`, or the system's change count) or
   another command or a press came first. ⇧⌘C (Copy for AI) never takes it.
+- Replace with alias (#1562, #1831 Q4): offered only where the wording a
+  mark would take (trimmed as Replace trims it) stands in the Markdown as
+  whole words (a note marker ends one), spaces read as one, Replace takes
+  that span, and no longer kept mention holds it; not under before/after,
+  nor past 50 places. The Markdown shows; one place is marked as Replace
+  marks it. Several open a list under the first: each place in its words
+  around, overlapping ones too, then All when none overlap; nothing picked
+  until a row is moved to; Esc closes it, showing the Original again in a
+  narrow window. All marks every place, each in its own spelling, as one name
+  in one step. One place is marked alone: what the mark newly proposes
+  elsewhere stays as written in the same step, and a mark that would
+  change a proposal elsewhere is refused whole (a kept mention holds what
+  is inside it, #1277). Enter applies a fresh mark. An edit
+  closes the list; a pick after the text moved marks nothing. The source
+  file is never written.
 
 ## DOCX rendering
 
