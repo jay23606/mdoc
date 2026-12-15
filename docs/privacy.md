@@ -114,6 +114,13 @@ Not Collected", and this section is its privacy policy.
 - Recognition can misread characters and does not read handwriting; check names
   and figures against the original. See the
   [recognition notes](../tests/fixtures/ocr-qualification/README.md).
+- Find in the Original leaves out text under a redaction mark or
+  an opaque box and text drawn invisibly, but a cover that is not a
+  rectangle, a pattern or a blended paint is not read as one; check such a
+  page by eye. Invisible OCR text counts only where the page shows ink.
+- A line of text whose drawing moves the pen back past itself at its end,
+  and that sits beside a cover but not under it, stays findable in the
+  Original even though the Markdown leaves it out.
 - Images inside Word files are not recognized; only PDFs are.
 - Embedded images are not carried into the Markdown, and complex tables may
   need correction.
