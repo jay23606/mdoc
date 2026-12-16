@@ -139,7 +139,7 @@ pub(super) struct MappingUi {
     pub(super) pickers: Pickers,
     pub(super) target_index: Option<usize>,
     pub(super) target_scroll: gpui::UniformListScrollHandle,
-    field_error: Option<String>,
+    pub(in crate::review) field_error: Option<String>,
     remembered: std::collections::HashMap<u64, usize>,
     /// The popup's mention as (entity, index among its live and kept
     /// mentions): undo and redo flip kept and live without reordering them.
@@ -404,14 +404,21 @@ impl MappingUi {
     ) -> Self {
         let mut input = |placeholder| {
             let input = cx.new(|cx| {
-                text_field::SearchInput::new(cx)
+                let input = text_field::SearchInput::new(cx)
                     .with_theme(theme.clone())
                     .with_key_context(match placeholder {
                         text::ALIAS => "PseudonymReplacement",
                         text::FIND_ALIAS_OR_ORIGINAL => "ReplacementSearch",
                         _ => "SettingsInput",
                     })
-                    .with_placeholder(placeholder)
+                    .with_placeholder(placeholder);
+                // The Inspector's search draws its focus on its whole field,
+                // not on the text inside it.
+                if placeholder == text::FIND_ALIAS_OR_ORIGINAL {
+                    input.with_focus_accent(std::rc::Rc::new(gpui::transparent_black))
+                } else {
+                    input
+                }
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             if placeholder == text::ALIAS {

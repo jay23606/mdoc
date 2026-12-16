@@ -62,17 +62,38 @@ pub(crate) fn recognized_by(
 
 // ---- The header and its ⋯ menu ------------------------------------------------
 
-/// The header's Apply, counting names as the Review tab does (#1314).
-pub(crate) fn apply_label(names: usize) -> String {
-    format!("Apply {names}")
+/// The header's next action while names wait for a decision.
+pub(crate) fn replace_names_label(names: usize) -> String {
+    match names {
+        1 => "Replace 1 name".into(),
+        n => format!("Replace {n} names"),
+    }
 }
+/// The header's next action while only uncertain mentions wait: their
+/// cards, since replacing can't settle them.
+pub(crate) fn review_names_label(names: usize) -> String {
+    match names {
+        1 => "Review 1 name".into(),
+        n => format!("Review {n} names"),
+    }
+}
+/// The header's first action on a document: look for names.
+pub(crate) const FIND_NAMES: &str = "Find names";
+/// The view switch's three views.
+pub(crate) const VIEW_TEXT: &str = crate::commands::table::SHOW_EDIT_VIEW.label;
+pub(crate) const VIEW_ORIGINAL: &str = crate::commands::table::SHOW_ORIGINAL_VIEW.label;
+pub(crate) const VIEW_FOR_AI: &str = crate::commands::table::SHOW_PSEUDONYMIZED_VIEW.label;
+/// For AI's line above the outgoing text.
+pub(crate) const WHAT_WILL_BE_COPIED: &str = "What will be copied";
+pub(crate) const READ_ONLY: &str = "Read-only";
+/// Find and Replace in For AI: replacing happens in Text.
+pub(crate) const REPLACE_IN_TEXT: &str = "For AI is read-only. Replace in Text.";
+pub(crate) const CHECK_FOR_MISSED: &str = "Only reviewed names are replaced. Check before sharing.";
 
 pub(crate) const TRY_AGAIN: &str = "Try again";
 pub(crate) const CONVERT_TO_MARKDOWN: &str = crate::commands::table::CONVERT_TO_MARKDOWN.label;
-pub(crate) const PSEUDONYMIZE: &str = crate::commands::table::PSEUDONYMIZE.label;
 /// Pseudonymize's tooltip.
 pub(crate) const FIND_NAMES_TO_REPLACE: &str = "Find names to replace";
-pub(crate) const SHARE: &str = "Share";
 
 /// The header's line for what the conversion left out, as a screen reader
 /// reads it.
@@ -80,10 +101,8 @@ pub(crate) fn left_out(line: impl Display) -> String {
     format!("Left out of the Markdown: {line}")
 }
 
-pub(crate) const HIDE_REPLACEMENTS: &str = "Hide replacements";
-pub(crate) const SHOW_REPLACEMENTS: &str = "Show replacements";
-pub(crate) const HIDE_THE_ORIGINAL_FILE: &str = "Hide the original file";
-pub(crate) const SHOW_THE_ORIGINAL_FILE: &str = "Show the original file";
+pub(crate) const HIDE_REPLACEMENTS: &str = "Hide names";
+pub(crate) const SHOW_REPLACEMENTS: &str = "Show names";
 pub(crate) const MORE_ACTIONS: &str = "More actions";
 /// Why a menu row is off.
 pub(crate) const CONVERT_FIRST: &str = "Convert the document to Markdown first.";
@@ -99,7 +118,6 @@ pub(crate) const SPELLING: &str = "Spelling";
 pub(crate) const RESCAN: &str = "Rescan";
 /// The Markdown and Source switch.
 pub(crate) const VIEW: &str = "View";
-pub(crate) const MARKDOWN: &str = "Markdown";
 pub(crate) const SOURCE: &str = "Source";
 
 /// The Spelling row, with how many words are flagged.
@@ -639,3 +657,14 @@ pub(crate) const RECOGNITION_OUTPUT: &str = "Recognition output";
 pub(crate) const PREPARED_MARKDOWN: &str = "Prepared Markdown";
 pub(crate) const RESULTS_READ_ONLY: &str =
     "Results are read-only. Comparing never edits the document or changes defaults.";
+
+/// For AI's label while names wait for a decision: they show as written and
+/// Copy for AI waits for them.
+pub(crate) fn still_to_decide(names: usize) -> String {
+    match names {
+        1 => "1 name still needs a decision".to_string(),
+        n => format!("{n} names still need a decision"),
+    }
+}
+/// The For AI pending link's action word.
+pub(crate) const REVIEW_LINK: &str = "Review";

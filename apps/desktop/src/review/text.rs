@@ -7,6 +7,7 @@
 use super::mapping::PanelFilter;
 use super::refusal::Step;
 use crate::shelf::Readiness;
+use mdoc_pii::Category;
 use mdoc_store::settings;
 use std::fmt::Display;
 
@@ -93,15 +94,8 @@ pub(super) const FIELD_NO_LONGER_AVAILABLE: &str = "Field no longer available";
 
 // ---- The view switcher and Side by side ---------------------------------------------
 
-pub(super) const VIEW: &str = "View";
-pub(super) const EDIT: &str = crate::commands::table::SHOW_EDIT_VIEW.label;
 pub(super) const ORIGINAL: &str = "Original";
-pub(super) const PSEUDONYMIZED: &str = "Pseudonymized";
-pub(super) const SIDE_BY_SIDE: &str = crate::commands::table::SIDE_BY_SIDE.label;
-pub(super) const REPLY: &str = "Reply";
-pub(super) const ZOOM_OUT: &str = crate::commands::table::ZOOM_OUT.label;
-pub(super) const RESET_ZOOM: &str = "Reset zoom";
-pub(super) const ZOOM_IN: &str = crate::commands::table::ZOOM_IN.label;
+pub(super) const PSEUDONYMIZED: &str = crate::commands::table::SHOW_PSEUDONYMIZED_VIEW.label;
 pub(super) const SWITCH_COLUMN: &str = "Switch column";
 pub(super) const CLOSE_REPLY: &str = "Close reply (Esc)";
 pub(super) const CLOSE_SIDE_BY_SIDE: &str = "Close side by side (Esc)";
@@ -168,7 +162,7 @@ pub(super) fn show_filter(filter: &str) -> String {
 }
 
 /// The search field's and the alias fields' placeholders.
-pub(super) const FIND_ALIAS_OR_ORIGINAL: &str = "Find an alias or original";
+pub(super) const FIND_ALIAS_OR_ORIGINAL: &str = "Find a name or alias";
 pub(super) const ALIAS: &str = "Alias";
 pub(super) const FIND_AN_IDENTITY: &str = "Find an identity";
 pub(super) const NEW_ALIAS: &str = "New alias";
@@ -197,25 +191,31 @@ pub(super) const REVIEW_FOR_MISSED_IDENTIFIERS: &str =
     "Review for missed identifiers before sharing.";
 
 /// The Replacements footer's summary. A running scan has no counts to give
-/// yet, so it says so instead of "Nothing to replace yet" (#309). What is
-/// left counts `names`, the Review tab's unit, and its `pending` places
-/// when they differ (#1314).
+/// yet, so it says so instead of "Nothing to replace yet" (#309). Every
+/// count names its unit (#1314): places here, names on the tab and button.
 pub(super) fn replacement_summary(
     scanning: bool,
-    names: usize,
     pending: usize,
     applied: usize,
     kept: usize,
+    doubts: usize,
 ) -> String {
     if scanning {
         return "Scanning…".into();
     }
     let mut parts = Vec::new();
     if pending > 0 {
-        parts.push(format!("{} to replace", names_in_places(names, pending)));
+        let unit = if pending == 1 { "place" } else { "places" };
+        parts.push(format!("{pending} {unit} to replace"));
+    }
+    match doubts {
+        0 => {}
+        1 => parts.push("1 possible match".into()),
+        n => parts.push(format!("{n} possible matches")),
     }
     if applied > 0 {
-        parts.push(format!("{applied} applied"));
+        let unit = if applied == 1 { "place" } else { "places" };
+        parts.push(format!("{applied} {unit} replaced"));
     }
     if kept > 0 {
         parts.push(format!("{kept} kept"));
@@ -319,7 +319,6 @@ pub(super) fn kept_as_original(alias: impl Display) -> String {
     format!("Kept as the original; tick Replace to use {alias}")
 }
 pub(super) const CORRECT_CATEGORY: &str = "Correct category for selected scope";
-pub(super) const APPLIED: &str = "Applied";
 pub(super) const PREVIOUS_MENTION: &str = "Previous mention";
 pub(super) fn previous_mention_of(alias: impl Display) -> String {
     format!("Previous mention of {alias} (←)")
@@ -353,14 +352,9 @@ pub(super) fn use_alias(
     format!("Use {alias}, {original}, {}", category)
 }
 pub(super) const NOBODY: &str = "Nobody";
-pub(super) const THIS_ONE: &str = "This one";
 pub(super) const ONLY_THIS_MENTION: &str = "Only this mention";
-pub(super) const ALL: &str = "All";
 pub(super) fn all_mentions_of(mentions: usize, alias: impl Display) -> String {
     format!("All {mentions} mentions of {alias}, in every spelling")
-}
-pub(super) fn all_mentions(count: usize) -> String {
-    format!("All {count} mentions")
 }
 
 // ---- The popup's and the panel's refusals -----------------------------------------------------
@@ -395,13 +389,18 @@ pub(super) fn held_or(error: String, alias: &str) -> String {
 
 // ---- The Inspector's tabs and Share ------------------------------------------------------------
 
-/// The Review tab's label: the names in the list (#1314).
-pub(super) fn review_tab_label(names: usize) -> String {
-    format!("Review · {names}")
+/// The Review tab's label: how many names still wait for a decision, none
+/// once every one is decided.
+pub(super) fn review_tab_label(pending: usize) -> String {
+    match pending {
+        0 => "Review".to_string(),
+        n => format!("Review · {n}"),
+    }
 }
 
 pub(super) const SHARE: &str = "Share";
 pub(super) const NOTES: &str = "Notes";
+pub(super) const INSPECTOR: &str = "Inspector";
 pub(super) const SEND_TO_AN_AI: &str = "Send to an AI";
 pub(super) const ADDS_A_SHORT_NOTE: &str =
     "Adds a short note asking the AI to keep every alias exactly as written.";
@@ -420,6 +419,15 @@ pub(super) fn replace_names_and_copy(names: usize) -> String {
     format!("Replace {names} {unit} and copy")
 }
 pub(super) const COPY_FOR_AI: &str = crate::commands::table::COPY_FOR_AI.label;
+
+/// The Share status while only possible matches are left to decide.
+pub(super) fn decide_first(names: usize) -> String {
+    let it = if names == 1 { "it" } else { "them" };
+    format!(
+        "{} — review {it} first.",
+        crate::document::text::still_to_decide(names)
+    )
+}
 
 /// The Share status for `pending` proposals, `applied` replacements, `kept`
 /// mentions and `left` known names still in the text as written. It counts
@@ -453,20 +461,24 @@ pub(super) fn share_status(
     };
     match left {
         0 if !scanned => format!("{applied} replaced{kept}. Its names haven't been found yet."),
-        0 => format!("{applied} replaced{kept}. Names in the text are aliases now."),
+        0 => format!(
+            "{applied} replaced{kept}. Copy for AI uses the aliases; Text shows the real names so you can read."
+        ),
         1 => format!("{applied} replaced{kept}. 1 name not replaced."),
         n => format!("{applied} replaced{kept}. {n} names not replaced."),
     }
 }
 
 /// The replacement tip: an applied identity's suffix, and how to edit it.
-pub(super) const DOT_APPLIED: &str = " · applied";
-pub(super) const KEPT_CLICK_TO_EDIT: &str = "Kept · click to edit";
-pub(super) const CLICK_TO_EDIT: &str = "Click to edit";
+pub(super) const DOT_APPLIED: &str = " · replaced";
+pub(super) const KEPT_CLICK_TO_EDIT: &str = "Kept as written · click to review";
+pub(super) const CLICK_TO_EDIT: &str = "Click to review";
+/// An applied name's hover: what the click offers.
+pub(super) const CLICK_TO_UNDO: &str = "Click to review or undo";
 
 // ---- The AI reply ------------------------------------------------------------------------------
 
-pub(super) const AI_REPLY_HEADING: &str = "AI REPLY";
+pub(super) const AI_REPLY_HEADING: &str = "PASTE AI REPLY";
 pub(super) const AI_REPLY: &str = "AI reply";
 pub(super) const NOTHING_CAN_BE_RESTORED: &str =
     "No aliases are applied, so nothing can be restored.";
@@ -616,3 +628,103 @@ pub(crate) const ALIASES_CHANGED: &str = "its aliases changed on joining the Vau
 pub(crate) const NAMES_IN_MEMORY: &str = "they are not in the Vault yet";
 pub(crate) const REVIEW_DID_NOT_OPEN: &str =
     "its saved review did not open, and only it records what its aliases stand for";
+
+// ---- The name card ------------------------------------------------------------------------------
+
+pub(super) const REPLACE_WITH: &str = "Replace with";
+pub(super) const REPLACED_WITH: &str = "AI copy uses";
+/// A kept name's consequence, said where the choice is made.
+pub(super) fn kept_as_written(original: &str) -> String {
+    format!(
+        "“{}” will appear unchanged in the AI copy.",
+        short_name(original)
+    )
+}
+/// Keep: names what stays, since keeping it shares it.
+pub(super) fn keep_original(original: &str) -> String {
+    format!("Keep “{}”", short_name(original))
+}
+pub(super) const RETURN_TO_REVIEW: &str = "Undo replacement";
+/// A kept name back to a proposal, to decide again.
+pub(super) const DONT_KEEP: &str = "Don't keep";
+/// The restored reply's label over its text.
+pub(super) const RESTORED_AI_REPLY: &str = "Restored AI reply";
+
+/// A name short enough for a button: its first 20 characters and "…".
+fn short_name(original: &str) -> String {
+    let mut chars = original.chars();
+    let head: String = chars.by_ref().take(20).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
+}
+pub(super) const ONLY_HERE: &str = "Only here";
+pub(super) const WHERE_TO_REPLACE: &str = "Where to replace";
+/// The card's primary: how many places it replaces, never a bare count.
+pub(super) fn replace_in(places: usize) -> String {
+    match places {
+        1 => "Replace here".into(),
+        n => format!("Replace in {n} places"),
+    }
+}
+pub(super) fn undo_replacement_in(places: usize) -> String {
+    match places {
+        1 => "Undo replacement here".into(),
+        n => format!("Undo replacement in {n} places"),
+    }
+}
+pub(super) fn all_places(places: usize) -> String {
+    format!("All {places} places")
+}
+
+/// A group heading in the Inspector: what the rows under it are, in plain
+/// words.
+pub(super) fn category_group(category: Category) -> &'static str {
+    match category {
+        Category::Person => "People",
+        Category::Organization => "Organizations",
+        Category::Email => "Email addresses",
+        Category::Url => "Web addresses",
+        Category::Phone => "Phone numbers",
+        Category::Address => "Addresses",
+        Category::Identity => "Identity numbers",
+        Category::Tax => "Tax identifiers",
+        Category::Bank => "Bank details",
+        Category::CaseNumber => "Case numbers",
+        Category::Date => "Dates",
+        Category::Other => "Other",
+    }
+}
+
+// ---- An uncertain mention's card (#1880) ----------------------------------
+
+/// The question an uncertain mention's card asks.
+pub(super) fn same_person_as(name: &str, known: &str) -> String {
+    format!("Is {name} the same person as {known}?")
+}
+pub(super) const SAME_PERSON: &str = "Same person";
+pub(super) const NO_LONGER_IN_DOUBT: &str = "This place changed. Open it again to decide.";
+pub(super) const DIFFERENT_PERSON: &str = "Different person";
+/// What Same person does: the whole name joins the known person.
+pub(super) fn becomes_alias(name: &str, alias: &str) -> String {
+    format!("“{name}” becomes {alias} too")
+}
+/// What Different person does.
+pub(super) fn gets_own_alias(name: &str) -> String {
+    format!("“{name}” gets an alias of its own")
+}
+/// A name's card, when some of its places may be someone else.
+/// A doubt's row in the panel, and what a screen reader says for it.
+pub(super) const POSSIBLE_MATCH_ROW: &str = "Possible match · Review →";
+pub(super) fn possible_match_of(word: &str) -> String {
+    format!("{word}: possible match, review on its card")
+}
+
+pub(super) fn possible_matches(n: usize) -> String {
+    match n {
+        1 => "1 possible match · Review →".into(),
+        n => format!("{n} possible matches · Review →"),
+    }
+}

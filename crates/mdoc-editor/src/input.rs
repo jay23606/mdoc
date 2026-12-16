@@ -236,6 +236,16 @@ impl EditorState {
                 self.emit_changed(cx);
                 return;
             }
+            // A name goes as one: the first ⌫ selects it, the next deletes it.
+            if let Some(name) = self
+                .live_name_spans()
+                .iter()
+                .find(|s| s.range.end == off)
+                .map(|s| s.range.clone())
+            {
+                self.set_selection(name, cx);
+                return;
+            }
             // A plain-text field removes one character, whatever it is.
             if self.plain {
                 let prev = self.previous_boundary(off);
@@ -259,6 +269,11 @@ impl EditorState {
             // previous VISIBLE character (never a marker byte), and take an
             // emptied construct's marker pair with it.
             if let Some(range) = self.fmt_delete_range(off, true) {
+                // Past hidden markers ("**PERSON_1**|"), a name still goes
+                // as one.
+                if self.select_name_in(&range, cx) {
+                    return;
+                }
                 self.replace_range(range, "", cx);
                 self.emit_changed(cx);
                 return;
@@ -274,6 +289,19 @@ impl EditorState {
         self.replace_text_in_range(None, "", window, cx);
     }
 
+    /// A name that a one-character deletion of `range` would cut: selected
+    /// whole instead, as the next key deletes it.
+    fn select_name_in(&mut self, range: &std::ops::Range<usize>, cx: &mut Context<Self>) -> bool {
+        let Some(name) = (self.live_name_spans().iter())
+            .find(|s| s.range.start < range.end && range.start < s.range.end)
+            .map(|s| s.range.clone())
+        else {
+            return false;
+        };
+        self.set_selection(name, cx);
+        true
+    }
+
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             // Word-style, mirroring `backspace`: the caret on an image row — or
@@ -287,6 +315,15 @@ impl EditorState {
             }) {
                 self.replace_range(range, "", cx);
                 self.emit_changed(cx);
+                return;
+            }
+            if let Some(name) = self
+                .live_name_spans()
+                .iter()
+                .find(|s| s.range.start == off)
+                .map(|s| s.range.clone())
+            {
+                self.set_selection(name, cx);
                 return;
             }
             if self.plain {
@@ -306,6 +343,9 @@ impl EditorState {
             }
             // Cditor-style around hidden formatting markers (see backspace).
             if let Some(range) = self.fmt_delete_range(off, false) {
+                if self.select_name_in(&range, cx) {
+                    return;
+                }
                 self.replace_range(range, "", cx);
                 self.emit_changed(cx);
                 return;
@@ -640,7 +680,9 @@ impl EditorState {
             Some(check) => check(&self.content, range.clone(), cx).metadata,
             None => self.copy_metadata.clone(),
         };
-        let text = self.content[range].to_string();
+        // What the reader sees is what a hand copy takes; the host's check
+        // marks a copy that shows a name's real wording.
+        let text = self.display_text(range);
         cx.write_to_clipboard(match metadata {
             Some(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
             None => ClipboardItem::new_string(text),
@@ -919,6 +961,8 @@ impl EntityInputHandler for EditorState {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        // An edit never cuts a name: one it touches inside goes whole.
+        let range = self.widen_to_names(range);
         self.record_edit(&range, new_text);
         self.content =
             self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];

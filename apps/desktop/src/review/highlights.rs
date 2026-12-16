@@ -17,7 +17,7 @@ impl DocumentView {
         // the alias blue.
         let theme = self.theme.get();
         let accent = theme.proposed();
-        let applied_accent = self.theme.get().applied();
+        let applied_accent = name_underline(theme);
         let review = &self.pii.review;
         let show_candidates = self.pii.reviewing;
         let mut candidates = review
@@ -42,8 +42,8 @@ impl DocumentView {
             };
             annotations.push(if candidate_first {
                 let occurrence = candidates.next().unwrap();
-                // A proposal: a light tint of its category with the category's
-                // underline; the glyphs keep their colour.
+                // A proposal: its category's solid underline, no fill (a fill
+                // only while hovered or chosen); the glyphs keep their colour.
                 let category = review
                     .occurrence_identity(occurrence.variant, &occurrence.range)
                     .and_then(|id| review.identity(id))
@@ -53,33 +53,30 @@ impl DocumentView {
                 mdoc_editor::SourceAnnotation {
                     id: occurrence.id,
                     range: occurrence.range.clone(),
-                    color: Hsla { a: 0.12, ..tint },
-                    active_color: Hsla { a: 0.28, ..tint },
+                    color: gpui::transparent_black(),
+                    active_color: Hsla { a: 0.2, ..tint },
                     border: gpui::transparent_black(),
                     text_color: None,
                     underline: Some(Hsla { a: 0.9, ..tint }),
-                    dotted: false,
+                    line: mdoc_editor::UnderlineLine::Solid,
                 }
             } else {
                 let occurrence = applied.next().unwrap();
+                // Text: the real wording over a blue double underline. For
+                // AI: the alias itself in blue, as it leaves.
+                let for_ai = self.pii.for_ai;
                 mdoc_editor::SourceAnnotation {
                     id: APPLIED_ID | occurrence.id,
                     range: occurrence.range.clone(),
-                    color: Hsla {
-                        a: 0.16,
-                        ..applied_accent
-                    },
+                    color: gpui::transparent_black(),
                     active_color: Hsla {
-                        a: 0.34,
+                        a: 0.14,
                         ..applied_accent
                     },
-                    border: Hsla {
-                        a: 0.5,
-                        ..applied_accent
-                    },
-                    text_color: Some(theme.applied_text()),
-                    underline: None,
-                    dotted: false,
+                    border: gpui::transparent_black(),
+                    text_color: for_ai.then(|| theme.applied_text()),
+                    underline: (!for_ai).then_some(applied_accent),
+                    line: mdoc_editor::UnderlineLine::Double,
                 }
             });
         }
@@ -96,11 +93,13 @@ impl DocumentView {
                     border: gpui::transparent_black(),
                     text_color: None,
                     underline: Some(Hsla { a: 0.75, ..muted }),
-                    dotted: true,
+                    line: mdoc_editor::UnderlineLine::Dotted,
                 }
             }));
         }
+        let spans = self.name_spans(self.editor.read(cx).text());
         self.editor.update(cx, |editor, cx| {
+            editor.set_name_spans(editor.revision(), spans, cx);
             editor.set_annotations(editor.revision(), annotations, cx)
         });
         self.sync_selection_action(cx);
@@ -139,7 +138,8 @@ impl DocumentView {
         before: &str,
         cx: &mut Context<Self>,
     ) {
-        if cx.reduce_motion() || edits.is_empty() {
+        // Text keeps drawing the real wording, so nothing visible rolls.
+        if cx.reduce_motion() || edits.is_empty() || !self.pii.for_ai {
             return;
         }
         let mut sorted: Vec<_> = edits.iter().collect();
@@ -243,5 +243,22 @@ impl DocumentView {
                 cx,
             )
         });
+    }
+}
+
+/// The double underline under a name drawn over its alias: in Dark, a step
+/// quieter than the alias blue, since it runs under whole sentences of
+/// names and the eye should stay on the words.
+pub(crate) fn name_underline(theme: crate::ui::style::Theme) -> Hsla {
+    let blue = theme.applied();
+    match theme {
+        crate::ui::style::Theme::Dark => Hsla {
+            s: blue.s * 0.72,
+            l: blue.l - 0.07,
+            ..blue
+        },
+        // Light: quieter at rest, so a page of names doesn't read as
+        // links; hover and the card bring the full blue back.
+        crate::ui::style::Theme::Light => Hsla { a: 0.62, ..blue },
     }
 }

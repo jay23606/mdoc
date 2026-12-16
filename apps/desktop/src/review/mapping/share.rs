@@ -14,58 +14,31 @@ use gpui::{AnyElement, App, Context, Focusable, Window, div, prelude::*, px};
 
 impl DocumentView {
     /// Review | Share | Notes, the Inspector's tabs.
-    pub(crate) fn inspector_tabs(&self, entities: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn inspector_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.get();
-        let p = theme.pdf_style();
         let tab = |id: &'static str, label: String, which: Inspector| {
-            let on = self.inspector == which;
-            ui::focus_ring(id, theme)
+            ui::text_tab(id, label, self.inspector == which, theme)
                 .when(cfg!(test), move |v| v.debug_selector(move || id.into()))
-                .role(gpui::Role::Tab)
-                .aria_label(label.clone())
-                .key_context("UiControl")
                 .tab_index(0)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.))
-                .rounded_md()
-                .text_size(px(12.))
-                .cursor_pointer()
-                .when(on, |v| {
-                    v.bg(p.bg)
-                        .shadow_sm()
-                        .text_color(p.header_fg)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                })
-                .when(!on, |v| v.text_color(p.header_muted))
-                .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.inspector = which;
                     window.focus(&this.pii.mapping.focus, cx);
                     cx.notify();
                 }))
         };
-        div()
+        // Quiet text tabs, as the sidebar's Library | Outline.
+        ui::text_tabs("inspector-tabs", text::INSPECTOR, theme)
             .flex_shrink_0()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .child(
-                div()
-                    .flex()
-                    .p(px(3.))
-                    .gap(px(2.))
-                    .rounded_lg()
-                    .bg(p.placeholder_bg)
-                    .child(tab(
-                        "inspector-review",
-                        review_tab_label(entities),
-                        Inspector::Review,
-                    ))
-                    .child(tab("inspector-share", text::SHARE.into(), Inspector::Share))
-                    .child(tab("inspector-notes", text::NOTES.into(), Inspector::Notes)),
-            )
+            .mx_4()
+            .mt_3()
+            .mb_2()
+            .child(tab(
+                "inspector-review",
+                review_tab_label(self.pending_decision_count(cx)),
+                Inspector::Review,
+            ))
+            .child(tab("inspector-share", text::SHARE.into(), Inspector::Share))
+            .child(tab("inspector-notes", text::NOTES.into(), Inspector::Notes))
             .into_any_element()
     }
 
@@ -80,7 +53,6 @@ impl DocumentView {
         let step = self.copy_step(cx);
         let copy_enabled = copy_for_ai || step.is_some();
         let copied = self.copy_feedback.is_some();
-        let entities = self.replacement_entity_count(cx);
         let section = |title: &'static str| {
             div()
                 .pt_3()
@@ -100,11 +72,8 @@ impl DocumentView {
         let link = self.project.link().cloned();
         // Only a document in the Vault can move into a Project.
         let movable = self.session.document.vault.is_some();
-        ui::panel("identity-panel", theme)
+        ui::side_pane("identity-panel", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "identity-panel".into()))
-            .m_2()
-            .rounded_lg()
-            .shadow_none()
             .overflow_hidden()
             .key_context("IdentityPanel UiPanel UiMenu")
             .tab_group()
@@ -119,8 +88,8 @@ impl DocumentView {
             .flex()
             .flex_col()
             .text_size(px(13.))
-            .w(self.replacements_panel_width(window) - px(16.))
-            .child(self.inspector_tabs(entities, cx))
+            .w(self.replacements_panel_width(window))
+            .child(self.inspector_tabs(cx))
             .child(div().h(px(1.)).flex_shrink_0().bg(p.border))
             .child(
                 div()
@@ -151,6 +120,9 @@ impl DocumentView {
                             v.debug_selector(|| "share-copy-for-ai".into())
                         })
                         .h(px(32.))
+                        // A short window scrolls the tab; it never squeezes
+                        // the button.
+                        .flex_shrink_0()
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.share_copy(step, copy_for_ai, window, cx)
@@ -299,6 +271,11 @@ impl DocumentView {
     /// while readiness finds none left as written (#301), after a scan
     /// (#1821).
     pub(in crate::review) fn share_status(&self, cx: &App) -> String {
+        // Only possible matches left: a question to answer, not a
+        // replacement to apply.
+        if self.only_uncertain_left() {
+            return text::decide_first(self.pending_decision_count(cx));
+        }
         let pending = self.pii.review.remaining();
         let applied = self.pii.review.applied().len();
         let left = if pending == 0 && applied > 0 {
@@ -307,7 +284,7 @@ impl DocumentView {
             0
         };
         let names = if pending > 0 {
-            self.pending_name_count(cx)
+            self.pending_decision_count(cx)
         } else {
             self.applied_name_count(cx)
         };
@@ -378,9 +355,20 @@ impl DocumentView {
                         .flex_col()
                         .items_start()
                         .gap_1()
-                        .child(muted(self.reply.summary()).when(cfg!(test), |v| {
-                            v.debug_selector(|| "share-reply-summary".into())
-                        }))
+                        // An alias left unrecognized needs the user: the
+                        // count reads as a caution, not a footnote.
+                        .child(
+                            muted(self.reply.summary())
+                                .when(unresolved > 0, |v| {
+                                    v.text_color(
+                                        crate::ui::style::markdown_style(self.theme.get())
+                                            .alert_caution,
+                                    )
+                                })
+                                .when(cfg!(test), |v| {
+                                    v.debug_selector(|| "share-reply-summary".into())
+                                }),
+                        )
                         .when(!restorable, |v| {
                             v.child(
                                 muted(text::NOTHING_CAN_BE_RESTORED.into()).when(cfg!(test), |v| {
@@ -593,6 +581,8 @@ impl DocumentView {
                             )
                             .child(div().opacity(0.7).child(if kept {
                                 text::KEPT_CLICK_TO_EDIT
+                            } else if applied {
+                                text::CLICK_TO_UNDO
                             } else {
                                 text::CLICK_TO_EDIT
                             })),

@@ -342,6 +342,89 @@ impl DocumentView {
     /// Show the document's earliest pending proposal, as a shelf click on a
     /// document that is not ready does. Returns whether there
     /// was one.
+    /// Every name still to decide is an uncertain mention (#1880): Apply
+    /// leaves those, so only their cards move the review on.
+    pub(crate) fn only_uncertain_left(&self) -> bool {
+        let left = self.pii.review.remaining();
+        left > 0 && left == self.pii.review.uncertain_mentions().len()
+    }
+    /// Settle an uncertain mention from its card: the known person's
+    /// (`same`), pinned to them, or a person of its own, its full name
+    /// marked. One undo step either way; the card then shows the name it
+    /// became.
+    pub(in crate::review) fn settle_uncertain(
+        &mut self,
+        mention: mdoc_pii::UncertainMention,
+        same: bool,
+        drawn: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.editor.read(cx).text().to_owned();
+        // A card drawn before an edit (even one that keeps every range,
+        // "Daniel" to "Donald") or another choice settles nothing, and
+        // takes no undo step.
+        if self.editor.read(cx).revision() != drawn
+            || !self.pii.review.uncertain_mentions().contains(&mention)
+        {
+            self.pii.mapping.field_error = Some(text::NO_LONGER_IN_DOUBT.into());
+            cx.notify();
+            return;
+        }
+        // Either way the whole full name is decided, so no part of it
+        // ("Daniel") stays as written: a person of its own, or joined to
+        // the known one.
+        // The known person's other places stay theirs: marking the other
+        // full name makes a shared form ("Ms Bennett") ambiguous, and
+        // discovery would move it to a person of its own.
+        // Another open question ("Clara Bennett") is not theirs to keep:
+        // it stays a question of its own.
+        let review = &self.pii.review;
+        let open: Vec<_> = (review.uncertain_mentions().into_iter())
+            .map(|m| m.range)
+            .collect();
+        let theirs: Vec<_> = (review.candidates().iter())
+            .filter(|c| c.range != mention.range && !open.contains(&c.range))
+            .filter(|c| review.occurrence_identity(c.variant, &c.range) == Some(mention.identity))
+            .map(|c| c.range.clone())
+            .collect();
+        let settled = self.checkpoint_review_at(cx, |review, at| {
+            let variant = review.separate_uncertain(&source, &mention)?;
+            if same {
+                // The whole new person joins the known one, with any form
+                // its mark took over ("Ms Bennett" before Apply).
+                let separate = (review.variant_identity(variant))
+                    .ok_or_else(|| text::NO_LONGER_IN_DOUBT.to_string())?;
+                if separate != mention.identity {
+                    review.merge_identity(separate, mention.identity)?;
+                }
+            }
+            for range in theirs {
+                let moved = (review.candidates().iter()).any(|c| {
+                    c.range == range
+                        && review.occurrence_identity(c.variant, &c.range) != Some(mention.identity)
+                });
+                if moved {
+                    review.commit_assignment(at, range, mention.identity);
+                }
+            }
+            Ok::<_, String>(variant)
+        });
+        match settled {
+            None => return,
+            Some(Err(error)) => {
+                self.pii.mapping.field_error = Some(error);
+                cx.notify();
+                return;
+            }
+            Some(Ok(_)) => {}
+        }
+        self.pii.review.refresh(&source);
+        self.pii.mapping.field_error = None;
+        self.pii.dismiss_popup();
+        self.review_changed(cx);
+        self.open_card_at(mention.name.start, window, cx);
+    }
     pub(crate) fn select_first_proposal(
         &mut self,
         window: &mut Window,
@@ -660,6 +743,12 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pii.reviewing && self.only_uncertain_left() {
+            // Nothing Apply may replace: the doubt left is the user's to
+            // settle, in its card (#1891 item 7).
+            self.review_first_pending(window, cx);
+            return;
+        }
         if self.pii.reviewing && self.pii.review.remaining() > 0 {
             self.apply_replacements(cx);
             // Inspector: next comes sharing.
@@ -681,8 +770,12 @@ impl DocumentView {
                 self.inspector = crate::document::Inspector::Share;
             }
         }
-        // Nothing is left to review, so the popup closes.
-        if self.pii.reviewing && self.pii.popup.is_some() && self.pii.review.remaining() == 0 {
+        // Nothing is left to review, so the popup closes; nor is a card
+        // decided in For AI, which is read-only: its note leads to Text.
+        if self.pii.reviewing
+            && self.pii.popup.is_some()
+            && (self.pii.review.remaining() == 0 || self.pii.for_ai)
+        {
             self.close_pii_popup(&PiiClosePopup, window, cx);
         }
     }
@@ -721,6 +814,15 @@ impl DocumentView {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Review) -> R,
     ) -> Option<R> {
+        self.checkpoint_review_at(cx, |review, _| change(review))
+    }
+    /// [`Self::checkpoint_review`], handing the change its undo step's
+    /// history id, for a pin made there.
+    pub(super) fn checkpoint_review_at<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Review, u64) -> R,
+    ) -> Option<R> {
         let old = self.pii.review.identity_snapshot();
         let before = self.editor.read(cx).history_id();
         let revision = self.editor.read(cx).revision();
@@ -732,7 +834,8 @@ impl DocumentView {
         }
         let tx = self.editor.read(cx).last_transaction().cloned().unwrap();
         self.pii_transaction(&tx, cx);
-        let result = change(&mut self.pii.review);
+        let at = self.editor.read(cx).history_id();
+        let result = change(&mut self.pii.review, at);
         let after = self.editor.read(cx).history_id();
         self.pii.review.commit_identity_snapshot(before, after, old);
         Some(result)

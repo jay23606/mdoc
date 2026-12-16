@@ -64,13 +64,7 @@ impl Workspace {
             .child(header)
             .child(if detached {
                 ui::card_surface(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .ml(px(style::CARD_MARGIN))
-                        .child(body),
+                    div().flex_1().min_h_0().flex().flex_col().child(body),
                     theme,
                 )
                 .into_any_element()
@@ -146,6 +140,10 @@ impl Workspace {
                     })
                     .text_size(px(12.))
                     .text_color(p.header_muted)
+                    // As in Share: an unrecognized alias reads as a caution.
+                    .when(unresolved, |v| {
+                        v.text_color(crate::ui::style::markdown_style(theme).alert_caution)
+                    })
                     .child(page.summary()),
             )
             .child(

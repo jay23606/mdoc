@@ -1,0 +1,244 @@
+//! How replaced names are drawn: Text shows each in its real wording with a
+//! blue double underline while the text keeps the alias; For AI shows the
+//! aliases as they leave, read-only. Either way a name is one unit the caret
+//! steps over, and a switch keeps the caret and its line where they were.
+use crate::document::{DocumentView, ReadingView};
+use gpui::{Context, Window, div, prelude::*, px};
+use mdoc_editor::NameSpan;
+
+impl DocumentView {
+    /// The view the header's switch shows as chosen.
+    pub(crate) fn reading_view(&self) -> ReadingView {
+        if self.preview.visible() && self.original_selected {
+            ReadingView::Original
+        } else if self.pii.for_ai {
+            ReadingView::ForAi
+        } else {
+            ReadingView::Text
+        }
+    }
+
+    /// Show one view of the document: Original puts the file's pages in
+    /// place of the text; Text and For AI put the text back.
+    pub(crate) fn show_reading_view(
+        &mut self,
+        view: ReadingView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match view {
+            ReadingView::Original => {
+                self.original_selected = true;
+                if !self.preview.visible() {
+                    self.toggle_preview(window, cx);
+                }
+                // The editor is hidden: focus stays in the document, so its
+                // menus and shortcuts still reach it.
+                window.focus(&self.preview_region, cx);
+            }
+            ReadingView::Text | ReadingView::ForAi => {
+                let leaving_original = self.original_selected;
+                if self.original_selected && self.preview.visible() {
+                    self.toggle_preview(window, cx);
+                }
+                self.original_selected = false;
+                self.show_for_ai(view == ReadingView::ForAi, window, cx);
+                if leaving_original {
+                    window.focus(&gpui::Focusable::focus_handle(self.editor.read(cx), cx), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// For AI's pending link: Text, on the first name still to decide,
+    /// with its card open.
+    pub(crate) fn review_first_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = (self.pii.review.candidates().iter())
+            .map(|c| c.range.start)
+            .min();
+        if let Some(offset) = first {
+            self.open_card_at(offset, window, cx);
+        }
+    }
+
+    /// The caret at `offset` and, once Text has laid out, the card of the
+    /// name there: before that, line tops may be another view's, and the
+    /// name lands off screen. A card shows only in Text, so Text it is.
+    pub(crate) fn open_card_at(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reading_view() != ReadingView::Text {
+            self.show_reading_view(ReadingView::Text, window, cx);
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.set_cursor(offset, cx));
+        let weak = cx.entity().downgrade();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.step_pii_highlight(false, true, window, cx)
+                });
+            });
+        });
+    }
+
+    /// Switch between Text and For AI, keeping the caret and its line's
+    /// place on screen.
+    pub(crate) fn show_for_ai(
+        &mut self,
+        for_ai: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.compare.is_some() {
+            self.close_compare(window, cx);
+        }
+        if self.pii.for_ai == for_ai {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let before = editor.caret_bounds().map(|b| b.top());
+        self.pii.for_ai = for_ai;
+        self.editor
+            .update(cx, |editor, cx| editor.set_read_only(for_ai, cx));
+        self.schedule_spellcheck(false, cx);
+        self.sync_annotations(cx);
+        self.names_redrawn(window, cx);
+        // Every line around the caret re-wraps; once it has, move the view
+        // so the caret's line sits where it was.
+        if let Some(before) = before {
+            cx.on_next_frame(window, move |this, window, cx| {
+                let Some(after) = this.editor.read(cx).caret_bounds().map(|b| b.top()) else {
+                    return;
+                };
+                let mut offset = this.scroll.offset();
+                offset.y -= after - before;
+                offset.y = offset.y.min(gpui::px(0.));
+                this.scroll.set_offset(offset);
+                window.refresh();
+            });
+        }
+        cx.notify();
+    }
+
+    /// The names the editor keeps whole, each with its drawn wording in
+    /// Text: the applied replacements still standing as written, a
+    /// forgotten name's in its alias (no wording of it comes back).
+    pub(crate) fn name_spans(&self, text: &str) -> Vec<NameSpan> {
+        let review = &self.pii.review;
+        let for_ai = self.pii.for_ai;
+        review
+            .applied()
+            .iter()
+            .filter(|a| text.get(a.range.clone()) == Some(a.step.after.as_ref()))
+            .map(|a| {
+                let wording = review.applied_wording(a);
+                let display = (!for_ai && wording.as_ref() != a.step.after.as_ref())
+                    .then(|| gpui::SharedString::from(wording.to_string()));
+                NameSpan {
+                    range: a.range.clone(),
+                    display,
+                }
+            })
+            .collect()
+    }
+
+    /// For AI's label, pinned above the text so it never scrolls away:
+    /// what this is, and either the decision still to make or a reminder
+    /// that only reviewed names are replaced (detection is never proof).
+    pub(crate) fn for_ai_label(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.pii.for_ai {
+            return None;
+        }
+        let theme = self.theme.get();
+        let p = theme.pdf_style();
+        let pending = self.pending_decision_count(cx);
+        let caution = crate::ui::style::markdown_style(theme).alert_caution;
+        Some(
+            div()
+                .id("for-ai-label")
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(6.))
+                .gap_y(px(2.))
+                .py(px(8.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(p.header_muted)
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.header_fg)
+                        .child(crate::document::text::WHAT_WILL_BE_COPIED),
+                )
+                .child("·")
+                .child(crate::document::text::READ_ONLY)
+                .child("·")
+                .child(if pending > 0 {
+                    // A way forward, not only a warning: back to Text, on
+                    // the first undecided name, its card open.
+                    div()
+                        .id("for-ai-pending")
+                        .role(gpui::Role::Link)
+                        .cursor_pointer()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(caution)
+                        .hover(|s| s.underline())
+                        .child(format!(
+                            "{} · {} →",
+                            crate::document::text::still_to_decide(pending),
+                            crate::document::text::REVIEW_LINK
+                        ))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.review_first_pending(window, cx)
+                            }),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_color(p.header_fg)
+                        .child(crate::document::text::CHECK_FOR_MISSED)
+                        .into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The note that goes before the text, word for word, above a
+    /// hairline; it is part of what is copied, so it scrolls with the text.
+    pub(crate) fn for_ai_note(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.pii.for_ai {
+            return None;
+        }
+        let p = self.theme.get().pdf_style();
+        let text = self.editor.read(cx).text();
+        let aliases = (self.pii.review.applied().iter())
+            .filter(|a| text.get(a.range.clone()) == Some(a.step.after.as_ref()))
+            .map(|a| a.step.after.as_ref());
+        let note = mdoc_pii::handoff::note_for(aliases);
+        let note = note
+            .trim_end()
+            .trim_end_matches("---")
+            .trim_end()
+            .to_owned();
+        (!note.is_empty()).then(|| {
+            div()
+                .id("for-ai-note")
+                .pb(px(12.))
+                .mb(px(16.))
+                .border_b_1()
+                .border_color(p.border)
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(p.header_muted)
+                .child(note)
+                .into_any_element()
+        })
+    }
+}

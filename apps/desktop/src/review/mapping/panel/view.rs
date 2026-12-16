@@ -1,8 +1,6 @@
 //! How the Replacements panel draws: its setup card, its header controls,
 //! the list and its footer.
-use super::{
-    DropTarget, PanelDrag, PanelFilter, PanelItem, PanelMenu, ROW_HEIGHT, replacement_summary,
-};
+use super::{DropTarget, PanelDrag, PanelFilter, PanelMenu, ROW_HEIGHT, replacement_summary};
 use crate::review::text::{self, SetupCopy};
 use crate::{document::DocumentView, ui, ui::style};
 use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px, uniform_list};
@@ -125,12 +123,8 @@ impl DocumentView {
                 )
         };
         let note = copy.note;
-        ui::panel("identity-panel", theme)
+        ui::side_pane("identity-panel", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "identity-panel".into()))
-            // A card inset in the document, like the content card.
-            .m_2()
-            .rounded_lg()
-            .shadow_none()
             .overflow_hidden()
             .key_context("IdentityPanel UiPanel UiMenu")
             .tab_group()
@@ -146,7 +140,7 @@ impl DocumentView {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .w(self.replacements_panel_width(window) - px(16.))
+            .w(self.replacements_panel_width(window))
             .p_3()
             .child(
                 card.child(ui::card_note(note, theme))
@@ -326,21 +320,20 @@ impl DocumentView {
             .and_then(|d| self.pii.review.identity(d.identity()))
             .map(|identity| self.pii.review.next_alias(identity.category));
         let rows_height = px(ROW_HEIGHT * count as f32);
-        let total_entities = entries
-            .iter()
-            .filter(|(_, item)| matches!(item, PanelItem::Header))
-            .count();
         let kept = self.kept_mention_count(cx);
         let applied = self.pii.review.applied().len();
-        let names = self.pending_name_count(cx);
-        let summary = replacement_summary(busy, names, pending, applied, kept);
+        let doubts = self.replacement_projection(cx).doubts;
+        let summary =
+            replacement_summary(busy, pending.saturating_sub(doubts), applied, kept, doubts);
+        let search_focused =
+            gpui::Focusable::focus_handle(mapping.search.read(cx), cx).is_focused(window);
         let upgrade = self.pii.review.applied().iter().any(|a| {
             self.pii
                 .review
                 .identity(a.step.identity)
                 .is_some_and(|i| a.step.after.as_ref() != i.alias)
         });
-        let panel = ui::panel("identity-panel", theme)
+        let panel = ui::side_pane("identity-panel", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "identity-panel".into()))
             .on_drag_move::<PanelDrag>(cx.listener(
                 |this, e: &gpui::DragMoveEvent<PanelDrag>, _, cx| {
@@ -355,10 +348,6 @@ impl DocumentView {
                     }
                 },
             ))
-            // A card inset in the document, like the content card.
-            .m_2()
-            .rounded_lg()
-            .shadow_none()
             .overflow_hidden()
             .key_context("IdentityPanel UiPanel UiMenu")
             .tab_group()
@@ -369,7 +358,7 @@ impl DocumentView {
             .flex()
             .flex_col()
             .text_size(px(13.))
-            .w(self.replacements_panel_width(window) - px(16.))
+            .w(self.replacements_panel_width(window))
             .relative()
             .child(
                 gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
@@ -413,7 +402,7 @@ impl DocumentView {
                     this.finish_key_move(cx);
                 }
             }))
-            .child(self.inspector_tabs(total_entities, cx))
+            .child(self.inspector_tabs(cx))
             .child(
                 div().flex_shrink_0().px_3().pb_2().child(
                     div()
@@ -424,7 +413,11 @@ impl DocumentView {
                         .pl_2()
                         .rounded_md()
                         .border_1()
-                        .border_color(palette.border)
+                        .border_color(if search_focused {
+                            theme.search_accent()
+                        } else {
+                            palette.border
+                        })
                         .child(
                             gpui::svg()
                                 .data(ui::Icon::Search.data())

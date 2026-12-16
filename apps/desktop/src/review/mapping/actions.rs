@@ -18,7 +18,7 @@ impl DocumentView {
                 || !self.pii.review().variants().is_empty()
                 || !self.pii.review().applied().is_empty())
     }
-    /// View › Show Replacements: open the panel when it can show; an open
+    /// View › Show Names: open the panel when it can show; an open
     /// panel stays as it is.
     pub(crate) fn show_replacements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.replacements_open() && self.can_show_replacements() {
@@ -155,7 +155,8 @@ impl DocumentView {
         annotation: u64,
         cx: &mut Context<Self>,
     ) {
-        self.pii.mapping.show();
+        // The name card decides; the Inspector stays as the user left it,
+        // its row following along when it is open.
         let review = &self.pii.review;
         let selection = if annotation & KEPT_ID != 0 {
             self.kept_selection((annotation & !KEPT_ID) as usize)
@@ -449,8 +450,15 @@ impl DocumentView {
                         .rename_identity(target, alias)
                         .map_err(|e| text::held_or(e, alias))?;
                 }
+                // An uncertain mention waits for its own Same or Different
+                // person, which a change made for the name doesn't give it
+                // (#1891 item 1).
+                let uncertain: Vec<_> = (review.uncertain_mentions().into_iter())
+                    .map(|m| m.range)
+                    .collect();
                 for c in review.candidates() {
                     if ranges.contains(&(c.range.start, c.range.end))
+                        && !uncertain.contains(&c.range)
                         && review.occurrence_identity(c.variant, &c.range) == Some(identity)
                     {
                         if source.get(c.range.clone())

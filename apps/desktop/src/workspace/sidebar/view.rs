@@ -7,7 +7,7 @@ use crate::workspace::Settings;
 use crate::workspace::home::ShowHome;
 use crate::workspace::palette::OpenPalette;
 use crate::workspace::palette::key;
-use crate::workspace::{New, RAIL_WIDTH, RESIZE_GRIP, ToggleSidebar, Workspace, palette};
+use crate::workspace::{New, RESIZE_GRIP, ToggleSidebar, Workspace, palette};
 use gpui::prelude::*;
 use gpui::{Animation, AnimationExt, AnyElement, App, Context, Window, div, px};
 use mdoc_import::import;
@@ -84,104 +84,6 @@ impl Render for SidebarResize {
     }
 }
 
-/// A tab name that fits by losing its middle, never its extension, so
-/// names with a shared start still differ. Drawn whole, so the
-/// slack a cut leaves falls after the extension rather than before it.
-pub(in crate::workspace) fn middle_truncated(name: &str) -> gpui::Div {
-    let name = gpui::SharedString::from(name.to_string());
-    div()
-        .w_full()
-        .relative()
-        .overflow_hidden()
-        // A line's height for the row; the canvas draws the name over it.
-        .child("\u{200b}")
-        .child(
-            gpui::canvas(
-                move |bounds, window, _| {
-                    let style = window.text_style();
-                    let size = style.font_size.to_pixels(window.rem_size());
-                    let shape = |text: gpui::SharedString, window: &mut Window| {
-                        let run = style.to_run(text.len());
-                        window.text_system().shape_line(text, size, &[run], None)
-                    };
-                    let (stem, extension) = split_extension(&name);
-                    let whole = shape(name.clone(), window);
-                    if whole.width() <= bounds.size.width {
-                        return whole;
-                    }
-                    let stem_line = shape(stem.to_string().into(), window);
-                    let tail = shape(format!("\u{2026}{extension}").into(), window);
-                    let room = (bounds.size.width - tail.width()) / px(1.);
-                    let (front, back) = middle_cut(
-                        stem,
-                        |index| stem_line.x_for_index(index) / px(1.),
-                        stem_line.width() / px(1.),
-                        room,
-                    );
-                    let cut = format!("{}\u{2026}{}{extension}", &stem[..front], &stem[back..]);
-                    shape(cut.into(), window)
-                },
-                |bounds, line, window, cx| {
-                    line.paint(
-                        bounds.origin,
-                        bounds.size.height,
-                        gpui::TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    )
-                    .ok();
-                },
-            )
-            .absolute()
-            .inset_0(),
-        )
-}
-
-/// Where to cut `stem`, whose characters start at `x` and which is `width`
-/// wide, to fit `room`: its start gets up to two thirds, its end whatever
-/// the start left, at character boundaries. Returns the start's end and the
-/// end's start.
-pub(in crate::workspace) fn middle_cut(
-    stem: &str,
-    x: impl Fn(usize) -> f32,
-    width: f32,
-    room: f32,
-) -> (usize, usize) {
-    let room = room.max(0.);
-    let front = stem
-        .char_indices()
-        .map(|(index, _)| index)
-        .chain([stem.len()])
-        .take_while(|&index| x(index) <= room * 2. / 3.)
-        .last()
-        .unwrap_or(0);
-    let left = room - x(front);
-    let back = stem[front..]
-        .char_indices()
-        .map(|(index, _)| front + index)
-        .chain([stem.len()])
-        .find(|&index| width - x(index) <= left)
-        .unwrap_or(stem.len());
-    (front, back)
-}
-
-/// A name's stem and its extension with the dot: a short final part
-/// without spaces after a dot that does not start the name.
-pub(in crate::workspace) fn split_extension(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot)
-            if dot > 0
-                && dot + 1 < name.len()
-                && name.len() - dot <= 6
-                && !name[dot..].contains(char::is_whitespace) =>
-        {
-            name.split_at(dot)
-        }
-        _ => (name, ""),
-    }
-}
-
 /// A small mark on a sidebar tab for work done in it (OCR, pseudonymization).
 pub(in crate::workspace) fn tab_badge(icon: ui::Icon, color: gpui::Hsla) -> gpui::Svg {
     gpui::svg()
@@ -235,7 +137,13 @@ impl Workspace {
         let revealed = !expanded && self.sidebar.reveal() != Reveal::Hidden;
         let panel_width = self.sidebar.width();
         let menu_open = self.context_menu_open();
-        let rows = self.tree_view(cx);
+        let rail = self.sidebar.rail_width();
+        let outline = self.outline_shown(cx);
+        let rows = if outline {
+            Vec::new()
+        } else {
+            self.tree_view(cx)
+        };
         let sliding = self.sidebar.sliding(std::time::Instant::now()) && !cx.reduce_motion();
         let collapsing = sliding && !expanded && !revealed;
         let mut panel = (expanded || revealed || collapsing).then(|| {
@@ -276,7 +184,8 @@ impl Workspace {
                             .into_any_element(),
                     ),
                 )
-                .child(self.sidebar_nav(cx))
+                .children(self.outline_switch(cx))
+                .when(!outline, |v| v.child(self.sidebar_nav(cx)))
                 // Above the scrolling list, so it shows however long it is.
                 .when(self.sidebar.drop_refused(), |v| {
                     v.child(
@@ -288,19 +197,22 @@ impl Workspace {
                             .child(text::FILES_CANNOT_OPEN),
                     )
                 })
-                .child(
-                    div()
-                        .id("sidebar-tree")
-                        .role(gpui::Role::Tree)
-                        .aria_label(text::PROJECTS_AND_DOCUMENTS)
-                        .track_scroll(&self.sidebar_controls.sidebar_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px_2()
-                        .pb_1()
-                        .children(rows),
-                )
+                .when(outline, |v| v.child(self.outline_list(cx)))
+                .when(!outline, |v| {
+                    v.child(
+                        div()
+                            .id("sidebar-tree")
+                            .role(gpui::Role::Tree)
+                            .aria_label(text::PROJECTS_AND_DOCUMENTS)
+                            .track_scroll(&self.sidebar_controls.sidebar_scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_2()
+                            .pb_1()
+                            .children(rows),
+                    )
+                })
                 .child(self.sidebar_foot(cx))
         });
         let content = if expanded {
@@ -318,18 +230,18 @@ impl Workspace {
                             .with_animation(
                                 ("sidebar-open", self.sidebar.generation()),
                                 Animation::new(SLIDE).with_easing(gpui::ease_out_quint()),
-                                move |v, delta| {
-                                    v.w(px(RAIL_WIDTH + (panel_width - RAIL_WIDTH) * delta))
-                                },
+                                move |v, delta| v.w(px(rail + (panel_width - rail) * delta)),
                             ),
                     )
                     .into_any_element()
             } else {
                 list.into_any_element()
             }
+        } else if rail == 0. {
+            div().into_any_element()
         } else {
             div()
-                .w(px(RAIL_WIDTH - 1.))
+                .w(px(rail - 1.))
                 .h_full()
                 .flex()
                 .flex_col()
@@ -420,7 +332,7 @@ impl Workspace {
                 .child(self.rail_foot(cx))
                 .into_any_element()
         };
-        let width = |open: bool| if open { panel_width } else { RAIL_WIDTH };
+        let width = |open: bool| if open { panel_width } else { rail };
         let mut sidebar = div()
             .id("sidebar")
             .track_focus(self.focus_regions.sidebar())
@@ -505,9 +417,9 @@ impl Workspace {
             });
         if revealed && let Some(panel) = panel.take() {
             let (from, to) = if self.sidebar.reveal() == Reveal::Shown {
-                (RAIL_WIDTH, panel_width)
+                (rail, panel_width)
             } else {
-                (panel_width, RAIL_WIDTH)
+                (panel_width, rail)
             };
             sidebar = sidebar.child(gpui::deferred(
                 div()
@@ -565,7 +477,7 @@ impl Workspace {
                     .with_animation(
                         ("sidebar-close", self.sidebar.generation()),
                         Animation::new(SLIDE).with_easing(gpui::ease_out_quint()),
-                        move |v, delta| v.w(px(panel_width - (panel_width - RAIL_WIDTH) * delta)),
+                        move |v, delta| v.w(px(panel_width - (panel_width - rail) * delta)),
                     ),
             ));
         }

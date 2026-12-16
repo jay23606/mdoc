@@ -177,7 +177,7 @@ impl Element for EditorElement {
             } else {
                 // Sum of per-line (variable) heights × each line's wrap rows.
                 // Reveal-on-caret applies only while focused (matches prepaint).
-                let focused = editor.focus_handle.is_focused(window);
+                let focused = editor.reveals_at_caret(window);
                 let caret_row = focused.then(|| editor.row_col(editor.cursor_offset()).0);
                 let selection = if focused {
                     (editor.selected_range.start, editor.selected_range.end)
@@ -194,6 +194,7 @@ impl Element for EditorElement {
                     font_size,
                     &editor.diagnostics,
                     &editor.annotation_text_colors(),
+                    &editor.display_substitutions(),
                     editor.markdown_style.as_ref(),
                     wrap_width,
                     caret_row,
@@ -286,7 +287,7 @@ impl Element for EditorElement {
         // applies only while the editor is focused. An unfocused editor — always
         // shown in WYSIWYG mode but not being edited — renders fully, like a
         // reading view. `caret_row = None` + a no-match selection do that.
-        let focused = editor.focus_handle.is_focused(window);
+        let focused = editor.reveals_at_caret(window);
         // The active image-resize drag (if any), so a dragged image's grip hitbox
         // tracks its live preview size (copied out — `editor` stays borrowed below).
         let image_resize = editor.image_resize;
@@ -363,6 +364,7 @@ impl Element for EditorElement {
                 font_size,
                 &editor.diagnostics,
                 &editor.annotation_text_colors(),
+                &editor.display_substitutions(),
                 editor.markdown_style.as_ref(),
                 wrap_width,
                 caret_row,
@@ -806,7 +808,9 @@ impl Element for EditorElement {
             grip_hb = Some(window.insert_hitbox(all, HitboxBehavior::Normal));
         }
         let gl = grip_left(bounds.origin.x);
+        // Read-only text is read, not rearranged: no grip.
         if editor.markdown_style.is_some()
+            && !editor.read_only
             && editor.line_drag.is_none()
             && mouse.x >= gl - px(4.)
             && mouse.x <= bounds.origin.x + bounds.size.width
@@ -1038,6 +1042,15 @@ impl Element for EditorElement {
         if dragging_col.is_some() || col_resize_grips.iter().any(|gr| gr.band.contains(&mouse)) {
             row_aff = None;
             col_aff = None;
+        }
+        // Read-only text offers no table editing: no pills, cell outline,
+        // resize bands or drag thumbs.
+        if editor.read_only {
+            row_aff = None;
+            col_aff = None;
+            caret_cell = None;
+            col_resize_grips.clear();
+            table_thumbs.clear();
         }
 
         // Map a (line-relative) point to a screen point. Captures `bounds` (Copy)
@@ -1319,6 +1332,59 @@ impl Element for EditorElement {
                     if lh <= px(0.5) {
                         continue;
                     }
+                    if tables.get(row).and_then(Option::as_ref).is_some() && bidi(row).is_none() {
+                        // A table cell wraps on the shared geometry, which
+                        // runs a wrapped range to the cell's edge: take each
+                        // word's own quads (a word doesn't wrap), then join
+                        // those on one row.
+                        let text = &editor.content[rs..re];
+                        let mut row_quads: Vec<PaintQuad> = Vec::new();
+                        let mut words = text
+                            .char_indices()
+                            .filter(|(_, c)| !c.is_whitespace())
+                            .peekable();
+                        while let Some((i, c)) = words.next() {
+                            let mut j = i + c.len_utf8();
+                            while let Some(&(k, c)) = words.peek() {
+                                if k != j {
+                                    break;
+                                }
+                                j = k + c.len_utf8();
+                                words.next();
+                            }
+                            let mut word = range_quads(rs + i, rs + j, color, window);
+                            word.retain(|q| q.bounds.size.width > px(1.));
+                            // A word starting on a soft wrap resolves to the
+                            // end of the row above: drop that band.
+                            let second = rs + i + c.len_utf8();
+                            if word.len() > 1
+                                && second < rs + j
+                                && range_quads(second, rs + j, color, window)
+                                    .iter()
+                                    .filter(|q| q.bounds.size.width > px(1.))
+                                    .count()
+                                    < word.len()
+                            {
+                                word.remove(0);
+                            }
+                            for quad in word {
+                                match row_quads.last_mut() {
+                                    Some(last) if last.bounds.top() == quad.bounds.top() => {
+                                        last.bounds = Bounds::from_corners(
+                                            last.bounds.origin,
+                                            point(
+                                                quad.bounds.right().max(last.bounds.right()),
+                                                last.bounds.bottom(),
+                                            ),
+                                        );
+                                    }
+                                    _ => row_quads.push(quad),
+                                }
+                            }
+                        }
+                        quads.extend(row_quads);
+                        continue;
+                    }
                     if shared_geometry(row) {
                         quads.extend(range_quads(rs, re, color, window));
                         continue;
@@ -1561,8 +1627,36 @@ impl Element for EditorElement {
                             quad.border_widths = Edges::all(px(1.));
                             quad.border_color = border;
                         }
-                    } else if let (Some(underline), true) =
-                        (annotation.underline, annotation.dotted)
+                    } else if let (Some(underline), crate::UnderlineLine::Double) =
+                        (annotation.underline, annotation.line)
+                    {
+                        // Two hairlines under the baseline, the same for every
+                        // weight and row height: 1 pt, a 1 pt gap, 1 pt,
+                        // starting 2 pt below the baseline, on device pixels.
+                        let style = window.text_style();
+                        let fs = style.font_size.to_pixels(window.rem_size());
+                        let font = window.text_system().resolve_font(&style.font());
+                        let ascent = window.text_system().ascent(font, fs);
+                        let descent = window.text_system().descent(font, fs).abs();
+                        let sf = window.scale_factor();
+                        let snap = |y: Pixels| px((f32::from(y) * sf).round() / sf);
+                        for quad in &quads {
+                            let b = quad.bounds;
+                            let baseline =
+                                b.top() + (b.size.height - ascent - descent) / 2. + ascent;
+                            let y = snap(baseline + px(2.));
+                            for dy in [px(0.), px(2.)] {
+                                annotations.push(gpui::fill(
+                                    Bounds::new(
+                                        point(b.left(), y + dy),
+                                        size(b.size.width, px(1.)),
+                                    ),
+                                    underline,
+                                ));
+                            }
+                        }
+                    } else if let (Some(underline), crate::UnderlineLine::Dotted) =
+                        (annotation.underline, annotation.line)
                     {
                         // A quiet marker: 1 px dots at the glyphs' foot, no band.
                         // Each row's bounds still count for hit-testing and anchors.
@@ -1782,8 +1876,10 @@ impl Element for EditorElement {
                 {
                     continue;
                 }
-                // A ring around the chip's own quads with an even 2 px gap, so
-                // it hugs the text the chip covers (#303).
+                // A soft wash over the chip's own quads, a little wider than
+                // the text: a scope of many places reads as marked words, not
+                // as boxes (#303).
+                let wash = gpui::Hsla { a: 0.12, ..*color };
                 let rings: Vec<_> = chip_quads(range.start, range.end, *color, window)
                     .into_iter()
                     .filter(|q| q.bounds.bottom() > low && q.bounds.top() < high)
@@ -1792,13 +1888,13 @@ impl Element for EditorElement {
                         let inset = (b.size.height * 0.1).min(px(3.));
                         gpui::quad(
                             Bounds::from_corners(
-                                point(b.left() - px(4.), b.top() + inset - px(2.)),
-                                point(b.right() + px(4.), b.bottom() - inset + px(2.)),
+                                point(b.left() - px(2.), b.top() + inset),
+                                point(b.right() + px(2.), b.bottom() - inset),
                             ),
-                            px(5.),
+                            px(3.),
+                            wash,
+                            px(0.),
                             gpui::transparent_black(),
-                            px(1.5),
-                            *color,
                             BorderStyle::Solid,
                         )
                     })
@@ -2646,7 +2742,9 @@ impl Element for EditorElement {
             }
         }
 
+        // Read-only text is read, not edited: no insertion caret.
         if focus.is_focused(window)
+            && !self.editor.read(cx).read_only
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
@@ -3122,6 +3220,11 @@ fn image_display_size(w: &BlockImg, resize: Option<ImageResize>, line: usize) ->
     }
 }
 
+/// Where display byte `index` of a shaped line starts.
+fn shaped_x(wl: &WrappedLine, index: usize) -> Pixels {
+    wl.unwrapped_layout.x_for_index(index)
+}
+
 /// Horizontal text inset for a row from its decorations: [`CODE_INSET`] inside a
 /// fenced code block, else the gutter mark's inset (blockquote/list), else zero.
 /// At most one applies per line.
@@ -3356,6 +3459,9 @@ fn shape_document(
     // Host glyph colours by source range (annotations), applied over the
     // finished runs so the run caches stay colour-free.
     text_colors: &[(Range<usize>, Hsla)],
+    // Names drawn in other wording than their source (see `NameSpan`), in
+    // source order.
+    substitutions: &[(Range<usize>, SharedString)],
     md: Option<&SyntaxStyle>,
     wrap_width: Option<Pixels>,
     caret_row: Option<usize>,
@@ -4103,10 +4209,22 @@ fn shape_document(
                     }
                 }
             };
+            // This line's drawn names, line-local; part of the key so a
+            // height cached for one drawing never stands for the other.
+            let line_names: Vec<(Range<usize>, SharedString)> = {
+                let i = substitutions.partition_point(|(r, _)| r.end <= line_start);
+                substitutions[i..]
+                    .iter()
+                    .take_while(|(r, _)| r.start < line_end)
+                    .filter(|(r, _)| r.start >= line_start && r.end <= line_end)
+                    .map(|(r, w)| ((r.start - line_start)..(r.end - line_start), w.clone()))
+                    .collect()
+            };
             let key = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 ckey.hash(&mut h);
+                line_names.hash(&mut h);
                 caret_col.hash(&mut h);
                 reveal_prefix.hash(&mut h);
                 hide_prefix.hash(&mut h);
@@ -4220,6 +4338,16 @@ fn shape_document(
             } else {
                 (disp, runs, m)
             };
+            let (disp, runs, m) = if line_names.is_empty() {
+                (disp, runs, m)
+            } else {
+                let (d, r, mm) = markdown_syntax::splice_names(&disp, &runs, &m, &line_names);
+                (
+                    SharedString::from(d),
+                    std::rc::Rc::new(r),
+                    std::rc::Rc::new(mm),
+                )
+            };
             // Inline `![](src)` images: swap each ready one's glyphs for a
             // spacer to paint the raster over.
             // Span checks gate the calls, so span-less lines (the common case)
@@ -4331,13 +4459,29 @@ fn shape_document(
                                 .map(|im| im.height)
                                 .max()
                                 .unwrap_or(px(0.));
-                            let mut h =
-                                (fs * LINE_HEIGHT_RATIO).max(math_h + px(INLINE_MATH_ROW_PAD));
-                            // List items breathe like the reader's (LIST_ROW_GAP).
-                            if md.is_some() && markdown_syntax::list_prefix(line).is_some() {
-                                h += px(LIST_ROW_GAP);
-                            }
-                            h
+                            // Body text breathes at 1.55; headings sit tighter
+                            // and a blank line between blocks is a shorter gap.
+                            let blank = line.trim().is_empty() && md.is_some();
+                            let ratio = if blank {
+                                // A heading belongs to what follows it: more
+                                // room above it than below.
+                                let level = |i: Option<usize>| {
+                                    i.and_then(|i| lines.get(i))
+                                        .and_then(|l| mdoc_markdown::lines::heading_level(l))
+                                };
+                                let gap = match (level(idx.checked_sub(1)), level(Some(idx + 1))) {
+                                    (_, Some(l)) if l > 1 => GAP_BEFORE_HEADING,
+                                    (Some(1), _) => GAP_AFTER_TITLE,
+                                    (Some(_), _) => GAP_AFTER_HEADING,
+                                    _ => GAP_BETWEEN_BLOCKS,
+                                };
+                                gap / 16.
+                            } else if fs > base_font_size {
+                                HEADING_LINE_RATIO
+                            } else {
+                                BODY_LINE_RATIO
+                            };
+                            (fs * ratio).max(math_h + px(INLINE_MATH_ROW_PAD))
                         }
                     },
                 }
@@ -4399,11 +4543,40 @@ fn shape_document(
             let span = rtl_rows
                 .as_ref()
                 .map_or(wl.wrap_boundaries().len() + 1, Vec::len);
+            // List items breathe like the reader's (LIST_ROW_GAP) between
+            // items, not between the rows of one: the item's rows share it.
+            let h = if h > px(0.)
+                && table.is_none()
+                && widget.is_none()
+                && md.is_some()
+                && markdown_syntax::list_prefix(line).is_some()
+            {
+                h + px(LIST_ROW_GAP) / span as f32
+            } else {
+                h
+            };
             if let Some(hk) = plain_hkey {
                 caches.line_heights.borrow_mut().insert(hk, (h, span));
             }
             out.wrap_rows.push(span);
             out.rtl_rows.push(rtl_rows.map(|rows| (line_rtl, rows)));
+            // A revealed `## ` on a one-row heading hangs left of the text.
+            let mark = match mark {
+                None if span == 1 && md.is_some() && shaped_text.starts_with('#') => {
+                    let hashes = shaped_text.bytes().take_while(|b| *b == b'#').count();
+                    let plen = hashes
+                        + shaped_text[hashes..]
+                            .bytes()
+                            .take_while(|b| *b == b' ')
+                            .count();
+                    (plen > hashes && mdoc_markdown::lines::heading_level(line).is_some()).then(
+                        || LineMark::Marks {
+                            text_inset: -shaped_x(&wl, plen),
+                        },
+                    )
+                }
+                mark => mark,
+            };
             out.wrapped.push(std::rc::Rc::new(wl));
             out.heights.push(h);
             out.widgets.push(widget);
@@ -4577,6 +4750,18 @@ fn paint_chip(
         cx,
     );
 }
+
+/// A body row's height over its font size.
+const BODY_LINE_RATIO: f32 = 1.55;
+/// A heading row's, set tighter than body text.
+const HEADING_LINE_RATIO: f32 = 1.25;
+/// The blank line between blocks, in points at 16 pt text (it scales with
+/// the text): between paragraphs, before a section heading, after one,
+/// and after the title.
+const GAP_BETWEEN_BLOCKS: f32 = 12.;
+const GAP_BEFORE_HEADING: f32 = 20.;
+const GAP_AFTER_HEADING: f32 = 8.;
+const GAP_AFTER_TITLE: f32 = 12.;
 
 /// Where a flash peaks, as a fraction of its duration.
 const FLASH_PEAK: f32 = 0.35;

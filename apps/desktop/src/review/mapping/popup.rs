@@ -200,7 +200,15 @@ impl DocumentView {
     /// What the popup steps through and counts: the entity's live mentions
     /// and its kept ones, in document order.
     pub(super) fn popup_occurrences(&self, id: u64) -> Vec<(u64, Range<usize>)> {
+        // A doubt is reached through its own link, so stepping and the
+        // count match the places a decision covers (#1880).
+        let active = self.active_replacement_range();
+        let doubts: Vec<_> = (self.pii.review.uncertain_mentions().into_iter())
+            .map(|m| m.range)
+            .filter(|r| Some(r) != active.as_ref())
+            .collect();
         let mut result = self.identity_occurrences(id);
+        result.retain(|(_, range)| !doubts.contains(range));
         result.extend(
             self.kept_of(id)
                 .into_iter()
@@ -529,10 +537,16 @@ impl DocumentView {
             .map(|r| (r.start, r.end))
             .collect();
         let review = &self.pii.review;
+        // An uncertain mention is decided in its own card, never with the
+        // places of a name (#1880).
+        let uncertain: Vec<_> = (review.uncertain_mentions().into_iter())
+            .map(|m| m.range)
+            .collect();
         let candidates = review
             .candidates()
             .iter()
             .filter(|c| ranges.contains(&(c.range.start, c.range.end)))
+            .filter(|c| !uncertain.contains(&c.range))
             .map(|c| (c.variant, c.range.clone()))
             .collect();
         let applied = review
@@ -551,7 +565,7 @@ impl DocumentView {
     /// Apply the pending mentions in scope as one undo step, keeping the popup
     /// on the active mention. A visible alias draft is confirmed in the same step.
     pub(in crate::review) fn apply_scope(&mut self, cx: &mut Context<Self>) {
-        if self.pii.scanning() || !self.can_copy_markdown() {
+        if self.pii.scanning() || !self.can_copy_markdown() || self.active_doubt().is_some() {
             return;
         }
         let (candidates, _) = self.scoped_mentions();
@@ -810,11 +824,23 @@ impl DocumentView {
     }
     /// Keep every original in scope: pending mentions stop being proposed and
     /// applied ones return to their originals, as one undo step.
+    /// The active mention, when it is an uncertain one (#1880): its card
+    /// asks whose it is, and nothing made for the person reaches it.
+    pub(in crate::review) fn active_doubt(&self) -> Option<mdoc_pii::UncertainMention> {
+        if self.active_is_kept() || self.active_annotation().is_none_or(|a| a & APPLIED_ID != 0) {
+            return None;
+        }
+        let range = self.active_replacement_range()?;
+        (self.pii.review.uncertain_mentions().into_iter()).find(|m| m.range == range)
+    }
     pub(in crate::review) fn keep_originals(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_doubt().is_some() {
+            return;
+        }
         let (candidates, applied) = self.scoped_mentions();
         if self.keep_mentions_now(candidates, applied, cx) && self.pii.popup.is_none() {
             window.focus(&self.editor.read(cx).focus_handle(cx), cx);
@@ -934,9 +960,14 @@ impl DocumentView {
     /// Replacements panel's row menu.
     pub(crate) fn not_a_name_identity(&mut self, id: u64, cx: &mut Context<Self>) {
         let review = &self.pii.review;
+        // Its possible matches stay questions of their own.
+        let open: Vec<_> = (review.uncertain_mentions().into_iter())
+            .map(|m| m.range)
+            .collect();
         let candidates = review
             .candidates()
             .iter()
+            .filter(|c| !open.contains(&c.range))
             .filter(|c| review.occurrence_identity(c.variant, &c.range) == Some(id))
             .map(|c| (c.variant, c.range.clone()))
             .collect();
@@ -1038,6 +1069,9 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_doubt().is_some() {
+            return;
+        }
         if !self.active_is_kept() {
             self.keep_originals(window, cx);
             return;
