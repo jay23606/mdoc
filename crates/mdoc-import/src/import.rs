@@ -589,7 +589,9 @@ impl LeftOut {
     }
 
     /// What a PDF's pages hold that its Markdown leaves out, from its native
-    /// pass, which OCR doesn't change. Pictures on the `skipped` pages (left
+    /// pass, which OCR doesn't change, but for hidden text: OCR leaves out
+    /// the words under covering marks too, so its result's count replaces
+    /// this one ([`hidden_text`]). Pictures on the `skipped` pages (left
     /// for OCR that didn't run) don't count: the partial-import notice
     /// already reports those pages whole (#949). Once OCR reads a page, its
     /// pictures count again, as OCR keeps their text, not the pictures.
@@ -609,8 +611,7 @@ impl LeftOut {
                     page.images
                 }
             }),
-            hidden_text: sum(&native.invisible_text_by_page, |page| page.stretches)
-                + sum(&native.hidden_text_by_page, |page| page.stretches),
+            hidden_text: hidden_text(native),
             animation_frames: 0,
             hidden_sheets: 0,
             hidden_rows: 0,
@@ -1204,6 +1205,8 @@ fn convert_pdf(
     }
     let warning = pdf_warning(&result.markdown, warning_pages, result.page_count, used_ocr)?;
     left_out.repeated_lines = repeated_lines(&result);
+    // OCR leaves out what lies under a covering mark too, and counts it.
+    left_out.hidden_text = hidden_text(&result);
     Ok(Imported {
         ocr_configuration: if used_ocr {
             installed.map(|i| i.config.clone())
@@ -1279,6 +1282,23 @@ fn left_out_note(count: u64, one: &str, many: &str) -> Option<String> {
         1 => Some(format!("1 {one} not imported.")),
         n => Some(format!("{n} {many} not imported.")),
     }
+}
+
+/// The stretches of text a PDF's `result` leaves out as hidden: its
+/// invisible runs and the words under covering marks, which with OCR are
+/// the larger of the native pass's and OCR's own count on each page.
+pub(crate) fn hidden_text(result: &pdf_inspector::vision::OcrPdfResult) -> u64 {
+    let invisible: u64 = result
+        .invisible_text_by_page
+        .iter()
+        .map(|page| u64::from(page.stretches))
+        .sum();
+    let covered: u64 = result
+        .hidden_text_by_page
+        .iter()
+        .map(|page| u64::from(page.stretches))
+        .sum();
+    invisible + covered
 }
 
 /// The running header and footer rows `result`'s Markdown left out as exact
@@ -1962,6 +1982,82 @@ EMC\n";
         let note = imported.note().unwrap_or_default();
         assert!(note.contains("1 hidden passage not imported."), "{note}");
         assert!(!note.contains("Ivan Petrov"), "{note}");
+    }
+
+    /// The shared visibility fixtures through the import: each word the
+    /// converter's oracle lists reaches the Markdown as often as it lists
+    /// the word shown, so none it lists only as covered does, and the note counts the covered and
+    /// invisible stretches (#1565). Fixtures that need OCR are the OCR
+    /// tests' to judge, as no model is set up here.
+    #[test]
+    fn covered_pdf_text_is_left_out_of_the_import_and_counted() {
+        fn words(markdown: &str) -> Vec<String> {
+            markdown
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        }
+        fn strings(value: &serde_json::Value) -> Vec<String> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|word| word.as_str().unwrap().to_lowercase())
+                .collect()
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/visibility");
+        let oracle: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+        let mut judged = 0;
+        for fixture in oracle["fixtures"].as_array().unwrap() {
+            let file = fixture["file"].as_str().unwrap();
+            let pages = fixture["pages"].as_array().unwrap();
+            if pages
+                .iter()
+                .any(|page| page["needs_ocr"].as_bool().unwrap())
+            {
+                continue;
+            }
+            let imported = convert(&dir.join(file)).unwrap();
+            let found = words(&imported.markdown);
+            // Each word as often as the oracle shows it across the
+            // document: a word covered on one page and shown on another
+            // comes through once.
+            let shown: Vec<String> = pages.iter().flat_map(|page| strings(&page["in"])).collect();
+            let listed = pages
+                .iter()
+                .flat_map(|page| strings(&page["out"]))
+                .chain(shown.iter().cloned());
+            for word in listed {
+                let count = |list: &[String]| list.iter().filter(|w| **w == word).count();
+                let (has, wants) = (count(&found), count(&shown));
+                assert_eq!(
+                    has, wants,
+                    "{file}: {word} {has}×, wants {wants}×\n{}",
+                    imported.markdown
+                );
+            }
+            let stretches: u64 = pages
+                .iter()
+                .map(|page| {
+                    page["hidden_stretches"].as_u64().unwrap()
+                        + page["invisible_stretches"].as_u64().unwrap()
+                })
+                .sum();
+            assert_eq!(imported.left_out.hidden_text, stretches, "{file}");
+            if stretches > 0 {
+                let note = imported.note().unwrap_or_default();
+                let phrase = if stretches == 1 {
+                    "1 hidden passage not imported.".to_string()
+                } else {
+                    format!("{stretches} hidden passages not imported.")
+                };
+                assert!(note.contains(&phrase), "{file}: {note}");
+            }
+            judged += 1;
+        }
+        assert!(judged >= 15, "only {judged} fixtures judged");
     }
 
     /// Invisible PDF text and form field names never reach the Markdown;
