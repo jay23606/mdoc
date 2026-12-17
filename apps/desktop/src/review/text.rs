@@ -311,10 +311,9 @@ pub(super) fn untick_to_keep(in_scope: impl Display) -> String {
     format!("Replace · untick to keep {in_scope} originals")
 }
 pub(super) const TICK_TO_REPLACE_AGAIN: &str = "Tick to replace again (Space)";
-/// The tick's tooltip, with the scope's shortcut.
-pub(super) fn untick_to_keep_original(keys: impl Display) -> String {
-    format!("Untick to keep the original (Space, {})", keys)
-}
+/// Keep's tooltip, in Unfiled alone (#1429): what keeping lets leave.
+pub(super) const KEEP_SHARES_AS_WRITTEN: &str =
+    "This text will be included as written when sharing with AI.";
 pub(super) fn kept_as_original(alias: impl Display) -> String {
     format!("Kept as the original; tick Replace to use {alias}")
 }
@@ -532,17 +531,30 @@ impl Step {
     }
 }
 
-pub(super) fn reason(readiness: Readiness, scanned: bool, failed: bool) -> String {
+/// `in_project`: the document is in a Project, whose other documents may
+/// have added the names it still writes out.
+pub(super) fn reason(
+    readiness: Readiness,
+    scanned: bool,
+    failed: bool,
+    in_project: bool,
+) -> String {
     match readiness {
         Readiness::LeftToReview(1) => "1 proposal is left to review.".into(),
         Readiness::LeftToReview(n) => format!("{n} proposals are left to review."),
-        Readiness::NamesNotReplaced(1) => "1 known name is still written out in the text. \
+        Readiness::NamesNotReplaced(1) if in_project => {
+            "1 known name is still written out in the text. \
              It may be a name another document added to the Project."
-            .into(),
-        Readiness::NamesNotReplaced(n) => format!(
+                .into()
+        }
+        Readiness::NamesNotReplaced(1) => "1 known name is still written out in the text.".into(),
+        Readiness::NamesNotReplaced(n) if in_project => format!(
             "{n} known names are still written out in the text. They may be names another \
              document added to the Project."
         ),
+        Readiness::NamesNotReplaced(n) => {
+            format!("{n} known names are still written out in the text.")
+        }
         Readiness::ChangedSinceReview => "The text changed since its review.".into(),
         Readiness::NotReviewed if scanned => "It hasn't been reviewed.".into(),
         Readiness::NotReviewed => "Its names haven't been found yet.".into(),

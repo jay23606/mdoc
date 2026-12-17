@@ -108,7 +108,24 @@ impl Workspace {
         if tab.review_readiness().is_ready() {
             tab.stored = self.outbound(id, view, cx);
         }
-        ShelfDocument::of_tab(tab)
+        let row = ShelfDocument::of_tab(tab)?;
+        Some(self.kept_apart_tab(id, view, row, cx))
+    }
+
+    /// Tab `id`'s row as the shelf shows it: an Unfiled document with a
+    /// Keep under its share name, with no preview (#1429).
+    fn kept_apart_tab(
+        &self,
+        id: u64,
+        view: &DocumentView,
+        row: ShelfDocument,
+        cx: &App,
+    ) -> ShelfDocument {
+        if view.project.link().is_some() || view.pii.review().kept_mentions().is_empty() {
+            return row;
+        }
+        let neutral = self.shelf_share_name(&ShelfKey::Tab(id), cx);
+        row.kept_apart(neutral.unwrap_or_else(|| shelf::text::DOCUMENT.into()))
     }
 
     /// Tab `id`'s row for the editor's Copy for AI when the shelf lists
@@ -125,7 +142,8 @@ impl Workspace {
         if tab.review_readiness().is_ready() {
             tab.stored = self.outbound(id, view, cx);
         }
-        Some(ShelfDocument::of_any_tab(tab))
+        let row = ShelfDocument::of_any_tab(tab);
+        Some(self.kept_apart_tab(id, view, row, cx))
     }
 
     /// The outbound check of tab `id`'s Vault document, once what it shows
@@ -212,7 +230,12 @@ impl Workspace {
         // with one of them as written.
         let unwritten = self.projects.moving.contains(&id)
             || (document.project.as_deref()).is_some_and(|p| self.project_unwritten(p, cx));
-        ShelfDocument::of_stored(StoredDocument {
+        // Unfiled with a Keep: under its share name, with no preview
+        // (#1429).
+        let kept = document.project.is_none()
+            && (document.review.iter().flat_map(|review| &review.exclusions))
+                .any(|exclusion| !exclusion.silent);
+        let row = ShelfDocument::of_stored(StoredDocument {
             id,
             title: &document.title,
             text: &document.markdown,
@@ -225,6 +248,12 @@ impl Workspace {
                 && document.counts.is_none()
                 && document.ready_fingerprint.is_none(),
             outbound: (!unwritten).then(|| checked(vault.text_for_ai(&summary.id))),
+        })?;
+        Some(match kept {
+            true => row.kept_apart(
+                (vault.share_name(&summary.id)).unwrap_or_else(|_| shelf::text::DOCUMENT.into()),
+            ),
+            false => row,
         })
     }
 
@@ -277,7 +306,7 @@ impl Workspace {
                     match row.text_for_ai() {
                         Some(text) => Ok(text.to_owned()),
                         None if unrecorded => Err(Refusal::unrecorded()),
-                        None => Err(Refusal::of(row.readiness, row.scanned, false)),
+                        None => Err(Refusal::of_row(&row, false)),
                     }
                 }
                 (None, shelf::Readiness::Checking)
@@ -286,11 +315,7 @@ impl Workspace {
                     self.shelf_source.copy_for_ai_waiting = Some((id, clipboard));
                     return;
                 }
-                (None, readiness) => Err(Refusal::of(
-                    readiness,
-                    row.scanned,
-                    self.tabs.unsaved.contains(&id),
-                )),
+                (None, _) => Err(Refusal::of_row(&row, self.tabs.unsaved.contains(&id))),
             },
             None => Err(self.no_row_refusal(&view, cx)),
         };
@@ -380,7 +405,8 @@ fn clipboard_text(cx: &App) -> Option<String> {
 }
 
 /// A tab's review is ready as a write records it: scanned, nothing
-/// pending or still being found, and no known name left as written. The Vault's own check is the shelf's, as text leaves.
+/// pending or still being found. The Vault's own check is the shelf's, as
+/// text leaves.
 pub(super) fn ready(view: &DocumentView, cx: &App) -> bool {
     let names = view.known_identities();
     open_tab(0, view, "", &names, cx).is_some_and(|tab| tab.review_readiness().is_ready())

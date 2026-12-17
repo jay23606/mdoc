@@ -751,7 +751,7 @@ impl RestoreMap {
     /// first). Returns the text and how many names were replaced. Names this
     /// map doesn't know stay as they are; no detection runs.
     pub fn pseudonymize(&self, text: &str) -> (String, usize) {
-        let found = self.originals_in(text);
+        let found = self.originals_in(text, &[]);
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
         for (range, owner) in &found {
@@ -770,6 +770,14 @@ impl RestoreMap {
     /// originals are read as detection reads them (`view`): "Ann&#97;
     /// Petrova" is "Anna Petrova".
     pub fn known_names(&self, text: &str) -> usize {
+        self.known_names_except(text, &[])
+    }
+    /// [`Self::known_names`] without the matches that lie wholly inside one
+    /// of `excused`, ranges of `text`: a Keep or Not a name excuses its own
+    /// text, never a longer name around it nor one across two of them. A
+    /// text that reads otherwise than written (a character reference)
+    /// excuses nothing.
+    pub fn known_names_except(&self, text: &str, excused: &[Range<usize>]) -> usize {
         let decoded = super::view::decoded(text);
         let changed = |value: &str| matches!(super::view::decoded(value), Cow::Owned(_));
         let references = self
@@ -778,8 +786,12 @@ impl RestoreMap {
             .flat_map(|identity| &identity.originals)
             .any(|original| changed(original));
         if !references && matches!(decoded, Cow::Borrowed(_)) {
-            return self.leftovers(text);
+            return self.leftovers(text, excused);
         }
+        let excused = match decoded {
+            Cow::Borrowed(_) => excused,
+            Cow::Owned(_) => &[],
+        };
         let entries = (self
             .identities
             .iter()
@@ -797,10 +809,10 @@ impl RestoreMap {
             }
         })
         .collect();
-        Self::build(entries, self.retired.clone()).leftovers(&decoded)
+        Self::build(entries, self.retired.clone()).leftovers(&decoded, excused)
     }
-    fn leftovers(&self, text: &str) -> usize {
-        let whole = self.originals_in(text);
+    fn leftovers(&self, text: &str, excused: &[Range<usize>]) -> usize {
+        let whole = self.originals_in(text, excused);
         // A word inside a whole original or an alias is no leftover of its
         // own: a custom alias may share a word with an original.
         let taken: Vec<Range<usize>> = whole
@@ -813,9 +825,12 @@ impl RestoreMap {
                 .iter()
                 .any(|t| t.start < range.end && range.start < t.end)
         });
+        let inside = |range: &Range<usize>| {
+            (excused.iter()).any(|e| e.start <= range.start && range.end <= e.end)
+        };
         whole
             .into_iter()
-            .chain(words)
+            .chain(words.filter(|(range, _)| !inside(range)))
             .map(|(_, owner)| self.identities[self.shown[owner]].alias.as_str())
             .collect::<HashSet<_>>()
             .len()
@@ -867,7 +882,9 @@ impl RestoreMap {
     }
     /// Known originals in `text` with their identity index: exact wording,
     /// whole words, then the leftmost and longest of those, non-overlapping.
-    fn originals_in(&self, text: &str) -> Vec<(Range<usize>, usize)> {
+    /// A match wholly inside an `excused` range is set aside before overlaps
+    /// are settled, so it never hides a name it overlaps (#1429).
+    fn originals_in(&self, text: &str, excused: &[Range<usize>]) -> Vec<(Range<usize>, usize)> {
         let mut patterns: Vec<Cow<'_, str>> = Vec::new();
         let mut owners = Vec::new();
         for (index, identity) in self.identities.iter().enumerate() {
@@ -900,6 +917,11 @@ impl RestoreMap {
             .find_overlapping_iter(text)
             .map(|m| (m.start()..m.end(), owners[m.pattern().as_usize()]))
             .filter(|(range, _)| super::exact_boundary(text, range, &text[range.clone()]))
+            .filter(|(range, _)| {
+                !excused
+                    .iter()
+                    .any(|e| e.start <= range.start && range.end <= e.end)
+            })
             .collect();
         found.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
         let mut last = 0;
