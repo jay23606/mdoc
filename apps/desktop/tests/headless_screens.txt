@@ -149,6 +149,7 @@ narrow-sidebar-names
 sidebar-wide
 narrow-minimum
 narrow-minimum-sidebar
+sidebar-hidden
 home-strip
 palette-search-title
 palette-search-project
@@ -203,3 +204,4 @@ name-card-same-as
 name-card-narrow
 name-card-keep-confirm
 name-card-kept
+for-ai-kept-narrow
