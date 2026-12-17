@@ -21,8 +21,6 @@ pub(crate) const MOVED_BEFORE_DELETED: &str = "A document moved into a Project b
 pub(crate) const DOCUMENTS_ONCE_VAULT_OPENS: &str = "Documents show here once the Vault opens.";
 pub(crate) const NO_PROJECTS_YET: &str = "No Projects yet";
 pub(crate) const SHOW_FEWER: &str = "Show fewer";
-pub(crate) const MOVE_TO_NEW_PROJECT: &str = crate::commands::table::MOVE_TO_NEW_PROJECT.label;
-pub(crate) const MOVE_TO_UNFILED: &str = "Move to Unfiled";
 /// A Project row's chevron, as a screen reader names it.
 pub(crate) const COLLAPSE_PROJECT: &str = "Collapse Project";
 pub(crate) const EXPAND_PROJECT: &str = "Expand Project";
@@ -120,12 +118,10 @@ pub(crate) fn show_all(hidden: impl Display) -> String {
     format!("Show all ({hidden} more)")
 }
 
-/// The move menu's row for a Project.
-pub(crate) fn move_to(name: impl Display) -> String {
-    format!("Move to “{name}”")
-}
-
 /// A sidebar row's Delete, for the `count` documents it deletes.
+/// Why a Project's document offers no Delete.
+pub(crate) const DELETE_FROM_UNFILED: &str = "Move it to Unfiled first.";
+
 pub(crate) fn delete_documents(count: usize) -> String {
     if count > 1 {
         format!("Delete {count} Documents…")

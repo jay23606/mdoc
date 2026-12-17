@@ -42,7 +42,7 @@ pub use controls::{
 };
 pub use copied::{copied_look, copy_label};
 pub use gpui_pdf::FocusRing as Control;
-pub use menus::{menu_divider, menu_row, menu_row_because};
+pub use menus::{MenuItem, MenuRun, menu, menu_divider, menu_item, menu_row, menu_row_because};
 pub use motion::fade_in;
 pub use popover::{MenuFocus, MenuPanel, Placement, popover};
 pub use segmented::{segment, segment_look, segmented, segmented_track, text_tab, text_tabs};
@@ -227,6 +227,9 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", NextControl, Some("UiControl || UiPanel")),
         KeyBinding::new("shift-tab", PreviousControl, Some("UiControl || UiPanel")),
+        // A menu's rows, as the system's menus take them (#1431).
+        KeyBinding::new("down", NextControl, Some("MenuList")),
+        KeyBinding::new("up", PreviousControl, Some("MenuList")),
     ]);
     let bindings = crate::commands::shortcuts::bindings(crate::commands::shortcuts::Owner::Ui, cx);
     cx.bind_keys(bindings);
@@ -288,6 +291,21 @@ pub enum Icon {
     Download,
     Bell,
     Clock,
+    // From Lucide (ISC), drawn to match (#1431).
+    Trash,
+    Pencil,
+    Share,
+    Folder,
+    FolderPlus,
+    FolderInput,
+    StickyNote,
+    SpellCheck,
+    Refresh,
+    Tags,
+    FilePlus,
+    Inbox,
+    History,
+    Document,
 }
 
 impl Icon {
@@ -321,6 +339,20 @@ impl Icon {
             Self::Download => include_bytes!("../resources/ui/download.svg"),
             Self::Bell => include_bytes!("../resources/ui/bell.svg"),
             Self::Clock => include_bytes!("../resources/ui/clock.svg"),
+            Self::Trash => include_bytes!("../resources/ui/trash.svg"),
+            Self::Pencil => include_bytes!("../resources/ui/pencil.svg"),
+            Self::Share => include_bytes!("../resources/ui/share.svg"),
+            Self::Folder => include_bytes!("../resources/ui/folder.svg"),
+            Self::FolderPlus => include_bytes!("../resources/ui/folder-plus.svg"),
+            Self::FolderInput => include_bytes!("../resources/ui/folder-input.svg"),
+            Self::StickyNote => include_bytes!("../resources/ui/sticky-note.svg"),
+            Self::SpellCheck => include_bytes!("../resources/ui/spell-check.svg"),
+            Self::Refresh => include_bytes!("../resources/ui/refresh.svg"),
+            Self::Tags => include_bytes!("../resources/ui/tags.svg"),
+            Self::FilePlus => include_bytes!("../resources/ui/file-plus.svg"),
+            Self::Inbox => include_bytes!("../resources/ui/inbox.svg"),
+            Self::History => include_bytes!("../resources/ui/history.svg"),
+            Self::Document => include_bytes!("../resources/ui/document.svg"),
         }
     }
 }

@@ -20,6 +20,7 @@ impl Render for Workspace {
             self.sidebar
                 .escape_to(self.sidebar_controls.rail_toggle_focus.clone());
         }
+        self.sync_more_pressed(cx);
         // The move menu goes with the document it was opened for.
         if let Some(tab) = self.sidebar_controls.move_menu
             && (tab != self.tabs.active() || self.showing_overview(cx))
@@ -262,9 +263,10 @@ impl Render for Workspace {
                         // Above the sidebar reveal it was opened from.
                         ui::popover(
                             ui::Placement {
-                                corner: None,
+                                corner: (self.sidebar_controls.move_menu_right)
+                                    .then_some(gpui::Anchor::TopRight),
                                 position: Some(position),
-                                margin: None,
+                                margin: Some(px(8.)),
                             },
                             1,
                             ui::panel("document-context-menu", self.window.theme.get())
@@ -273,13 +275,14 @@ impl Render for Workspace {
                                 })
                                 .menu_focus(
                                     &self.menus.menu_focus,
-                                    "UiPanel UiMenu",
+                                    "UiPanel UiMenu MenuList",
                                     cx,
                                     |this, window, cx| this.close_document_menu(window, cx),
                                 )
                                 .tab_group()
                                 .tab_stop(false)
                                 .p_1()
+                                .rounded(px(ui::tokens::RADIUS_CONTROL))
                                 .menu_dismiss(cx, |this, _, _, cx| {
                                     this.sidebar_controls.document_menu = None;
                                     this.sidebar_controls.move_menu = None;
@@ -295,7 +298,7 @@ impl Render for Workspace {
             .children(self.switcher_view(cx))
             .children(self.toasts_view(cx))
             .children(self.ai_prompt_view(window, cx))
-            .children(self.project_header_menu(cx))
+            .children(self.object_menu_view(cx))
             .children(self.alias_menu_view(cx))
             .children(self.project_ask_menu(cx))
             .children(self.folder_sheet_view(window, cx))

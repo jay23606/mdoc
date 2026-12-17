@@ -94,11 +94,11 @@ impl Workspace {
     /// slips off the menu onto a row. Rendering a control without its
     /// tooltip is GPUI's one way to dismiss it.
     pub(crate) fn context_menu_open(&self) -> bool {
-        self.sidebar_controls.document_menu.is_some() || self.project_ui.header_menu.is_some()
+        self.sidebar_controls.document_menu.is_some() || self.object_menu.is_some()
     }
     /// A context menu, drag, the pointer, or keyboard focus keeps the reveal open.
     pub(in crate::workspace) fn reveal_held(&self, window: &Window, cx: &App) -> bool {
-        self.sidebar_controls.document_menu.is_some()
+        self.context_menu_open()
             || cx.has_active_drag()
             || self.sidebar.holds(|| {
                 self.sidebar_controls
@@ -680,8 +680,24 @@ impl Workspace {
         self.menus.menu_return = window.focused(cx);
         self.sidebar_controls.document_menu = Some((document, at));
         self.sidebar_controls.move_menu = Some(tab);
+        self.sidebar_controls.move_menu_right = false;
         window.focus(&self.menus.menu_focus, cx);
         cx.notify();
+    }
+    /// The move menu under tab `tab`'s header ⋯, from its right edge.
+    pub(in crate::workspace) fn open_move_menu_under_more(
+        &mut self,
+        tab: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.tab_view(tab) else {
+            return;
+        };
+        let b = view.read(cx).more_bounds.get();
+        let at = gpui::point(b.right(), b.bottom() + gpui::px(4.));
+        self.open_move_menu(tab, at, window, cx);
+        self.sidebar_controls.move_menu_right = true;
     }
     /// The Project menu's Move to Project… (the move menu under the
     /// header's ⋯) and Move to New Project, for the document shown.
@@ -695,14 +711,10 @@ impl Workspace {
             return;
         }
         let tab = self.tabs.active();
-        let Some(view) = self.tab_view(tab) else {
-            return;
-        };
         if new {
             self.move_to_new_project(tab, window, cx);
         } else {
-            let at = view.read(cx).more_bounds.get().bottom_left();
-            self.open_move_menu(tab, at, window, cx);
+            self.open_move_menu_under_more(tab, window, cx);
         }
     }
     pub(in crate::workspace) fn close_document_menu(
@@ -835,7 +847,7 @@ impl Workspace {
         self.close_shortcuts(window, cx);
         // A menu belongs to the page it was opened over.
         self.sidebar_controls.document_menu = None;
-        self.project_ui.header_menu = None;
+        self.object_menu = None;
         self.project_ui.ask_menu = None;
         self.reply_menu = None;
         self.menus.menu_return = None;
