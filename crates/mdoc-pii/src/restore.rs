@@ -762,6 +762,65 @@ impl RestoreMap {
         out.push_str(&text[last..]);
         (out, found.len())
     }
+    /// A title as a window over any app shows it (#1913): each known wording
+    /// replaced by its name's alias wherever it stands, joined to letters or
+    /// digits too. Title and wording are compared folded ([`Folded`]): in
+    /// any case, accents aside, invisible characters dropped after a
+    /// character reference is decoded, and each break between a wording's
+    /// words met by any space or mark of `_`, `-` or `.`, or by none. A
+    /// wording of fewer than 4 letters or digits is replaced only as a whole
+    /// word, so "Ann" leaves "Annual" be. Text, unlike a title, keeps
+    /// [`Self::pseudonymize`]'s whole words.
+    pub fn mask_title(&self, title: &str) -> String {
+        let read = super::view::decoded(title);
+        let text = read.as_ref();
+        let folded = Folded::of(text);
+        let mut patterns: Vec<(Folded, bool, usize)> = Vec::new();
+        for (index, identity) in self.identities.iter().enumerate() {
+            let raw = matches!(identity.category, Category::Url | Category::Email);
+            for original in &identity.originals {
+                let decoded = super::view::decoded(original);
+                let mut wordings = vec![decoded.to_string()];
+                if !raw && let Cow::Owned(read) = super::view::wording(original) {
+                    wordings.push(read);
+                }
+                for wording in wordings {
+                    let pattern = Folded::of(&wording);
+                    if pattern.chars.is_empty() {
+                        continue;
+                    }
+                    let short = wording.chars().filter(|c| c.is_alphanumeric()).count() < 4;
+                    patterns.push((pattern, short, index));
+                }
+            }
+        }
+        let mut found: Vec<(Range<usize>, usize)> = Vec::new();
+        for at in 0..folded.chars.len() {
+            for (pattern, short, owner) in &patterns {
+                let Some(range) = folded.find_at(at, pattern) else {
+                    continue;
+                };
+                if *short && !super::exact_boundary(text, &range, &text[range.clone()]) {
+                    continue;
+                }
+                found.push((range, *owner));
+            }
+        }
+        // The leftmost, then the longest, of overlapping matches.
+        found.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for (range, owner) in found {
+            if range.start < last {
+                continue;
+            }
+            out.push_str(&text[last..range.start]);
+            out.push_str(&self.identities[self.shown[owner]].alias);
+            last = range.end;
+        }
+        out.push_str(&text[last..]);
+        out
+    }
     /// How many names of this map still appear in `text`: by an original
     /// wording (exact, whole words), or by a lone word of a multi-word
     /// person original ("Марина" of "Марина Сергеевна"): names a
@@ -1584,6 +1643,78 @@ impl Review {
         self.refresh(source);
         (ids, proposed)
     }
+}
+
+/// A title or wording as [`RestoreMap::mask_title`] compares them: each
+/// character lower-cased (beyond ASCII too) and stripped of its accents,
+/// invisible characters (zero-width, soft hyphen, direction marks) gone,
+/// and spaces and the marks `_`, `-`, `.` gone too but remembered as a
+/// break before the next character.
+struct Folded {
+    chars: Vec<char>,
+    /// The bytes of the read text each folded character came from.
+    spans: Vec<Range<usize>>,
+    /// A break (space or mark) stood before this character.
+    apart: Vec<bool>,
+}
+
+impl Folded {
+    fn of(text: &str) -> Self {
+        let mut folded = Folded {
+            chars: Vec::new(),
+            spans: Vec::new(),
+            apart: Vec::new(),
+        };
+        let mut apart = false;
+        for (at, c) in text.char_indices() {
+            if invisible(c) {
+                continue;
+            }
+            if c.is_whitespace() || matches!(c, '_' | '-' | '.' | '\u{2010}'..='\u{2015}') {
+                apart = !folded.chars.is_empty();
+                continue;
+            }
+            let span = at..at + c.len_utf8();
+            for lower in c.to_lowercase() {
+                unicode_normalization::char::decompose_canonical(lower, |base| {
+                    if unicode_normalization::char::is_combining_mark(base) {
+                        return;
+                    }
+                    folded.chars.push(base);
+                    folded.spans.push(span.clone());
+                    folded.apart.push(std::mem::take(&mut apart));
+                });
+            }
+        }
+        folded
+    }
+
+    /// `pattern` read from folded character `at`, as the bytes of the read
+    /// text it covers: a break there may stand only where the pattern has
+    /// one, and the pattern's own breaks may be closed up.
+    fn find_at(&self, at: usize, pattern: &Folded) -> Option<Range<usize>> {
+        let end = at + pattern.chars.len();
+        if end > self.chars.len() || self.chars[at..end] != pattern.chars[..] {
+            return None;
+        }
+        let breaks = (1..pattern.chars.len()).all(|k| !self.apart[at + k] || pattern.apart[k]);
+        breaks.then(|| self.spans[at].start..self.spans[end - 1].end)
+    }
+}
+
+/// A character a title shows as nothing.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 #[cfg(test)]
