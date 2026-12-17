@@ -33,6 +33,7 @@ impl Workspace {
                 section = row.section;
                 list = list.child(
                     div()
+                        .flex_shrink_0()
                         .px_2()
                         .pt_2()
                         .pb_1()
@@ -77,6 +78,9 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
+                    // A flex child shrinks by default: without this the
+                    // rows squeeze to fit the list's max height.
+                    .flex_shrink_0()
                     .h(px(32.))
                     .px_2()
                     .rounded(px(crate::ui::tokens::RADIUS_ROW))
@@ -133,7 +137,7 @@ impl Workspace {
                     // The palette hugs its rows instead of stretching down.
                     .items_start()
                     .pt(px(72.))
-                    .bg(gpui::hsla(0., 0., 0., 0.18))
+                    .bg(theme.scrim())
                     .occlude()
                     .on_mouse_down(
                         gpui::MouseButton::Left,
