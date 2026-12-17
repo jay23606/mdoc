@@ -37,6 +37,29 @@ impl Check {
     }
 }
 
+/// One choice of several: an empty circle on the focus ring's grey, or
+/// the primary colour round a dot.
+pub fn radio(selected: bool, theme: Theme) -> gpui::Div {
+    let p = theme.palette();
+    div()
+        .flex_shrink_0()
+        .size(px(CHECKBOX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(if selected { p.primary } else { p.focus_ring })
+        .when(selected, |v| {
+            v.bg(p.primary).child(
+                div()
+                    .size(px(CHECKBOX / 2.5))
+                    .rounded_full()
+                    .bg(p.on_primary),
+            )
+        })
+}
+
 /// The checkbox: an empty square on the focus ring's grey, or the primary
 /// colour with its tick.
 pub fn checkbox(check: Check, theme: Theme) -> gpui::Div {
@@ -111,7 +134,8 @@ impl Tone {
     fn colors(self, theme: Theme) -> (Hsla, Hsla) {
         let p = theme.palette();
         match self {
-            Tone::Neutral => (p.primary, p.on_primary),
+            // Grey, not ink: a label, never louder than the action beside it.
+            Tone::Neutral => (p.selected, p.text),
             Tone::Review => (p.review, p.on_review),
         }
     }
@@ -237,10 +261,13 @@ pub fn toast(id: impl Into<gpui::ElementId>, theme: Theme) -> gpui::Stateful<gpu
 
 /// A row in a list on the window's ground: the sidebar's rows, the
 /// outline's and the switcher's. Selected and hover tints follow the frost.
-pub fn list_row(control: Control, selected: bool, theme: Theme) -> Control {
+pub fn list_row<E: Styled + InteractiveElement + gpui::prelude::FluentBuilder>(
+    row: E,
+    selected: bool,
+    theme: Theme,
+) -> E {
     let hover = theme.sidebar_palette().placeholder_bg;
-    control
-        .flex()
+    row.flex()
         .items_center()
         .min_h(px(super::tokens::SIDEBAR_ROW_HEIGHT))
         .px_2()
