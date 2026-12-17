@@ -112,7 +112,7 @@ impl CompanionView {
                         .flex_shrink_0()
                         .size(px(crate::ui::tokens::DOT))
                         .rounded_full()
-                        .bg(style::project_color(project.hue, theme)),
+                        .bg(style::project_mark(theme)),
                 )
                 .child(
                     div()
