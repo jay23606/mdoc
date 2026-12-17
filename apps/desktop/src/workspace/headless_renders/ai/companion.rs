@@ -239,6 +239,7 @@ fn review(step: ReviewStep) -> CompanionContent {
         from: "Claude".into(),
         label: "Document 3".into(),
         step,
+        opens: true,
     });
     content
 }

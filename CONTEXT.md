@@ -15,14 +15,13 @@ is extracted.
 from native text, OCR or both.
 
 **Source preview**: the visual reference to the retained original. UI label:
-**Source**.
-"Original" names the view switcher's pre-pseudonymization view.
+**Original**, with the file name.
 
 **Page tone**: how Original pages are painted: *original* paper or *themed*
 (paper and ink remapped to the dark theme). Avoid "invert".
 
 **Markdown handoff**: saving or copying prepared Markdown to another tool;
-**Copy Markdown** copies the source exactly.
+**Copy text** copies it exactly.
 
 **Copy for AI**: copying the full current Markdown with an alias-only note
 asking the AI to keep aliases exactly.
@@ -84,7 +83,7 @@ keeps a **configuration snapshot** of its model and settings.
 **Recognition output**: OCR text and evidence before fusion with native
 text.
 
-**Scan status**: the spinner and timed stage label beside Pseudonymize.
+**Scan status**: the spinner and timed stage label beside Find names.
 
 **Page artifact**: a non-text mark OCR misreads: seal, signature, barcode,
 watermark or repeated header.
@@ -168,8 +167,8 @@ manifest with a role: tune, held-out or regression
 **Decision history**: the document's list of pseudonymization decisions with
 times. UI label: **What you did**.
 
-**Pseudonymize Clipboard**: replacing known Project names in the clipboard
-with their aliases, without detection. **Restore Clipboard**: the reverse, to
+**Replace Known Names in Clipboard**: swapping the clipboard's known Project
+names for aliases, without detection. **Restore Clipboard**: the reverse, to
 each identity's primary wording.
 
 **Shelf**: the macOS menu bar item's panel of pseudonymized documents and
@@ -182,8 +181,8 @@ hand) and holds no known name, Unfiled Keeps aside.
 **Side by side view**: the read-only, line-paired view of original wording
 beside pseudonymized text. Avoid "diff".
 
-**View switcher**: the floating Edit · Original · Pseudonymized · Side by side
-(· Reply) control.
+**View switcher**: the Text · Original · For AI segments (· Side by side,
+· Reply).
 
 **Crash report**: a local, masked panic record the user may preview and send.
 

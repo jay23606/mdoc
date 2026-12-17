@@ -32,7 +32,7 @@ pub(crate) const DROP_DOCUMENTS_HERE: &str = "Drop documents here";
 /// The drop zone's button.
 pub(crate) const OPEN_FILES: &str = crate::commands::table::OPEN.label;
 /// The drop zone's line under the supported formats.
-pub(crate) const SEVERAL_AT_ONCE: &str = "Several at once each become a document in Unfiled";
+pub(crate) const SEVERAL_AT_ONCE: &str = "Each file opens as its own document in Unfiled";
 
 /// Where documents stay, on macOS.
 pub(crate) const THIS_MAC: &str = "this Mac";
@@ -79,14 +79,14 @@ pub(crate) const UNFILED: &str = "Unfiled";
 /// A document card's status: how many proposals wait.
 pub(crate) fn to_review(n: usize) -> String {
     match n {
-        1 => "1 to review".to_string(),
-        n => format!("{n} to review"),
+        1 => "1 place to review".to_string(),
+        n => format!("{n} places to review"),
     }
 }
 /// A document card's status before its first review.
 pub(crate) const NOT_REVIEWED: &str = "Not reviewed";
 /// A reply card's badge.
-pub(crate) const REPLY: &str = "REPLY";
+pub(crate) const REPLY: &str = "Reply";
 /// A reply card's status.
 pub(crate) const SAVED_REPLY: &str = "Saved reply";
 /// A card as a screen reader reads it.
@@ -120,3 +120,8 @@ pub(crate) const NO_TEXT_TO_PASTE: &str = "The clipboard has no text to paste.";
 pub(crate) fn needs_a_document(action: &str) -> String {
     format!("{action} works from a pseudonymized document. Open one, or open a Project, first.")
 }
+/// Home's heading while the Vault is sealed with another key.
+pub(crate) const VAULT_NEEDS_A_RECOVERY_KEY: &str = "Your Vault needs a recovery key";
+/// The one line under it.
+pub(crate) const RECOVERY_WHY: &str =
+    "This computer's key is not the one your Vault was saved with.";

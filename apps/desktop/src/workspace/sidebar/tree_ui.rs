@@ -33,18 +33,62 @@ pub(in crate::workspace) struct TreeNow {
 
 /// The short kind label a document row shows.
 pub(in crate::workspace) fn kind_label(document: &DocumentSummary) -> &'static str {
+    use crate::workspace::projects::project_page::kind_label;
     match document.source_kind {
-        SourceKind::Pdf => "PDF",
-        SourceKind::Word => "DOC",
-        SourceKind::Spreadsheet => "XLS",
-        SourceKind::Presentation => "PPT",
-        SourceKind::Ebook => "EPUB",
-        SourceKind::Image => "IMG",
-        SourceKind::Scan => "SCAN",
-        SourceKind::Markdown => "MD",
-        SourceKind::Text if document.origin == DocumentOrigin::New => "MD",
-        SourceKind::Text => "TXT",
+        SourceKind::Text if document.origin == DocumentOrigin::New => {
+            kind_label(SourceKind::Markdown)
+        }
+        kind => kind_label(kind),
     }
+}
+
+/// A document's file family in a word, shown beside its title where
+/// another document has the same title: "Word", "Markdown", "Scan".
+pub(in crate::workspace) fn kind_word(document: &DocumentSummary) -> &'static str {
+    match kind_label(document) {
+        crate::workspace::projects::project_page::SCAN_LABEL => "Scan",
+        name => name.strip_suffix(" document").unwrap_or(name),
+    }
+}
+
+/// The titles more than one of `documents` has: one icon can't tell those
+/// rows apart, so they show their [`kind_word`].
+pub(in crate::workspace) fn shared_titles<'a>(
+    documents: impl IntoIterator<Item = &'a DocumentSummary>,
+) -> std::collections::HashSet<&'a str> {
+    let mut seen = std::collections::HashSet::new();
+    let mut shared = std::collections::HashSet::new();
+    for document in documents {
+        if !seen.insert(document.title.as_str()) {
+            shared.insert(document.title.as_str());
+        }
+    }
+    shared
+}
+
+/// A document's mark in a row or card: one document icon, its file family
+/// in the tooltip and the name a screen reader reads (#1357 decision 12).
+pub(in crate::workspace) fn kind_icon(
+    id: impl Into<gpui::ElementId>,
+    icon: ui::Icon,
+    name: &'static str,
+    theme: crate::workspace::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let p = theme.pdf_style();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .role(gpui::Role::Image)
+        .aria_label(name)
+        .tooltip(ui::style::tooltip(name.to_string(), theme))
+        .child(
+            gpui::svg()
+                .data(icon.data())
+                .size(px(crate::ui::tokens::ICON))
+                .text_color(p.header_muted),
+        )
 }
 
 impl Workspace {
@@ -78,6 +122,7 @@ impl Workspace {
         }
         let now = self.tree_now();
         let shown = self.tree_shown(cx);
+        let shared = shared_titles(&now.documents);
         let selected = self.tree.selected(&now.rows, &shown, &now.documents);
         let stop = self.tree.stop(&now.rows, selected.as_ref());
         let mut elements = Vec::with_capacity(now.rows.len());
@@ -112,7 +157,8 @@ impl Workspace {
                     let Some(summary) = now.documents.iter().find(|d| &d.id == id) else {
                         continue;
                     };
-                    self.tree_document_row(summary, project.is_some(), &selected, &stop, cx)
+                    let twin = shared.contains(summary.title.as_str());
+                    self.tree_document_row(summary, project.is_some(), twin, &selected, &stop, cx)
                 }
                 Row::UnfiledLabel => {
                     let chosen = (self.tree.selection().iter())
@@ -321,6 +367,7 @@ impl Workspace {
         &self,
         document: &DocumentSummary,
         member: bool,
+        twin: bool,
         selected: &Option<RowKey>,
         stop: &Option<RowKey>,
         cx: &mut Context<Self>,
@@ -367,14 +414,12 @@ impl Workspace {
                 ..theme.accent()
             })
         })
-        .child(
-            div()
-                .min_w(px(32.))
-                .text_size(px(crate::ui::tokens::TEXT_BADGE))
-                .text_color(palette.header_muted)
-                .flex_shrink_0()
-                .child(kind_label(document)),
-        )
+        .child(kind_icon(
+            gpui::SharedString::from(format!("tree-kind-{}", document.id)),
+            ui::Icon::Document,
+            kind_label(document),
+            theme,
+        ))
         .child(
             div()
                 .flex_1()
@@ -383,6 +428,15 @@ impl Workspace {
                 .truncate()
                 .child(title.clone()),
         )
+        .when(twin, |v| {
+            v.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                    .text_color(palette.header_muted)
+                    .child(kind_word(document)),
+            )
+        })
         .when(recognized, |v| {
             v.child(crate::workspace::sidebar::view::tab_badge(
                 ui::Icon::Ocr,

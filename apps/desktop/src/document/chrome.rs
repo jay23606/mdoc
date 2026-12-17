@@ -218,7 +218,7 @@ impl DocumentView {
                 let label = if self.only_uncertain_left() {
                     text::review_names_label(self.pii.review().uncertain_mentions().len())
                 } else {
-                    text::replace_names_label(n)
+                    text::replace_names_label(n, self.pending_place_count(cx))
                 };
                 ui::filled_button("primary-action", label, theme, true)
                     .when(cfg!(test), |v| v.debug_selector(|| "primary-apply".into()))
@@ -587,7 +587,7 @@ impl DocumentView {
                 .ok();
             }
         };
-        vec![
+        let mut items = vec![
             MenuItem::new(
                 "more-copy-for-ai",
                 Icon::Anonymous,
@@ -672,7 +672,13 @@ impl DocumentView {
                 dispatch(table::CLOSE.make),
             )
             .shortcut(table::CLOSE.key()),
-        ]
+        ];
+        // Before the first scan the header's Find names is this action:
+        // the menu doesn't offer it twice.
+        if !self.names_looked_for() {
+            items.retain(|item| item.id != "more-rescan");
+        }
+        items
     }
 
     /// Focus on the text, or on the document while only its source shows.

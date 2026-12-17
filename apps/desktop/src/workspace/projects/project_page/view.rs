@@ -1,7 +1,7 @@
 //! The Project page's view: the header, the segment row and the three
 //! segments, with the ⋯ menu. It reads the owner's methods, never the Vault.
 
-use super::state::{Place, Segment, created_date, kind_label, project_counts};
+use super::state::{Place, Segment, created_date, project_counts};
 use crate::workspace::object_menu::MenuOf;
 use crate::workspace::projects::text;
 use crate::workspace::{
@@ -11,7 +11,7 @@ use crate::workspace::{
 use crate::{ui, ui::style};
 use gpui::{AnyElement, Context, Focusable, SharedString, Window, div, prelude::*, px};
 use mdoc_store::document_id::{DocumentId, VaultId};
-use mdoc_vault::{DocumentSummary, Project, ReplySummary, SourceKind};
+use mdoc_vault::{DocumentSummary, Project, ReplySummary};
 
 pub(super) fn section(label: &'static str) -> gpui::Div {
     div()
@@ -26,21 +26,6 @@ pub(super) fn empty_line(text: &'static str, p: gpui_pdf::PdfStyle) -> gpui::Div
         .text_size(px(crate::ui::tokens::TEXT_SMALL))
         .text_color(p.header_muted)
         .child(text)
-}
-
-pub(super) fn kind_badge(kind: SourceKind, p: gpui_pdf::PdfStyle) -> gpui::Div {
-    div()
-        .flex_shrink_0()
-        .w(px(40.))
-        .flex()
-        .justify_center()
-        .px_1()
-        .rounded(px(crate::ui::tokens::RADIUS_SMALL))
-        .border_1()
-        .border_color(p.border)
-        .text_size(px(crate::ui::tokens::TEXT_BADGE))
-        .text_color(p.header_muted)
-        .child(kind_label(kind))
 }
 
 impl Workspace {
@@ -460,6 +445,7 @@ impl Workspace {
         if members.is_empty() {
             list = list.child(empty_line(text::NO_DOCUMENTS, p));
         }
+        let shared = crate::workspace::sidebar::tree_ui::shared_titles(members.iter());
         for (index, summary) in members.iter().enumerate() {
             let Some(document) = VaultId::parse(&summary.id) else {
                 continue;
@@ -468,25 +454,50 @@ impl Workspace {
                 self.member_needs_review(summary, cx),
                 &created_date(summary.updated),
             );
+            // Beside a title another member has too.
+            let twin = (shared.contains(summary.title.as_str()))
+                .then(|| crate::workspace::sidebar::tree_ui::kind_word(summary));
             let open_document = document.clone();
             let row = SharedString::from(format!("project-document-row-{index}"));
             list = list.child(
                 self.page_row(row.clone(), MenuOf::Document(document.clone()), cx)
-                    .child(kind_badge(summary.source_kind, p))
+                    .child(crate::workspace::sidebar::tree_ui::kind_icon(
+                        SharedString::from(format!("project-document-kind-{index}")),
+                        ui::Icon::Document,
+                        crate::workspace::sidebar::tree_ui::kind_label(summary),
+                        self.window.theme.get(),
+                    ))
                     .child(
-                        self.page_control(
-                            SharedString::from(format!("project-document-{index}")),
-                            summary.title.clone(),
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_project_member(open_document.clone(), window, cx)
-                            },
-                        )),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                self.page_control(
+                                    SharedString::from(format!("project-document-{index}")),
+                                    summary.title.clone(),
+                                    cx,
+                                )
+                                .flex_shrink(1.)
+                                .min_w_0()
+                                .truncate()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.open_project_member(open_document.clone(), window, cx)
+                                    },
+                                )),
+                            )
+                            .when_some(twin, |v, word| {
+                                v.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(crate::ui::tokens::TEXT_CAPTION))
+                                        .text_color(p.header_muted)
+                                        .child(word),
+                                )
+                            }),
                     )
                     .child(
                         div()
