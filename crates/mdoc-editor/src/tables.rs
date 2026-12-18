@@ -194,7 +194,6 @@ impl EditorState {
         // A click in a spanned trailing column lands in the short row's last cell.
         let cell = cell.min(t.cells.len().saturating_sub(1));
         let cx = col_offset(&t.col_widths, t.cells.len(), cell, t.rtl);
-        let content = t.cells.get(cell)?;
         let (cf, avail, align_off) = cell_layout(t, cell, &font);
         // In-cell y: from the row's top, minus the cell's constant 6px top pad
         // (`table_row_h` = line height + 12, text centered → 6 above).
@@ -204,7 +203,7 @@ impl EditorState {
             rel.y - self.line_tops[row] - pad_y,
         );
         let (in_cell, upstream) =
-            cell_offset_for_point(content, target, avail, align_off, &cf, font_size, window);
+            cell_offset_for_point(t, cell, target, avail, align_off, &cf, font_size, window);
         Some((
             self.line_starts()[row] + t.cell_ranges.get(cell)?.start + in_cell,
             upstream,
@@ -216,9 +215,7 @@ impl EditorState {
     /// the caret's x: the offset on the adjacent row, its affinity and the x
     /// used. From the cell's first / last row, the same column's cell on the
     /// adjacent table row (skipping the separator), on its nearest row at
-    /// that x. `None` at the table's edge (the move then leaves the table)
-    /// and from a wrapped line holding right-to-left text, whose rows gpui
-    /// does not lay out in reading order.
+    /// that x. `None` at the table's edge (the move then leaves the table).
     pub(crate) fn table_move_visual(
         &self,
         dir: i32,
@@ -239,49 +236,60 @@ impl EditorState {
             .unwrap_or_else(|| window.text_style().font());
         let line_h = self.font_size * LINE_HEIGHT_RATIO;
         let (cf, avail, align_off) = cell_layout(t, cell, &font);
-        let lines = shape_cell_lines(
+        let lines = row_cell_lines(
             window,
-            content,
+            t,
+            cell,
             &cf,
             self.font_size,
             Some(avail),
             Hsla::default(),
         );
         let rows: usize = lines.iter().map(|line| line.rows).sum::<usize>().max(1);
+        let cursor = self.cursor_offset();
         let in_cell = col.saturating_sub(range.start).min(content.len());
+        let mut passed = None;
         let (x, caret_row) = if lines.is_empty() {
             (px(0.), 0)
         } else {
             let (index, above) = cell_line_at(&lines, in_cell);
-            let CellLine {
-                line: wl,
-                map,
-                range: line_range,
-                ..
-            } = lines.get(index)?;
+            let CellLine { line: wl, map, .. } = lines.get(index)?;
             let display = map
                 .partition_point(|&offset| offset < in_cell)
                 .min(map.len().saturating_sub(1));
-            let wrapped = !wl.wrap_boundaries().is_empty();
-            let pos = if mdoc_markdown::syntax::contains_rtl(&content[line_range.clone()]) {
-                if wrapped {
-                    return None;
-                }
+            // The name drawn right after the caret, which Down passes whole.
+            passed = (t.names.iter()).map(|(name, _)| name).find(|name| {
+                name.start >= col
+                    && range.contains(&name.start)
+                    && map.partition_point(|&offset| offset < name.start - range.start) == display
+            });
+            let pos = if mdoc_markdown::syntax::contains_rtl(&wl.text) {
                 // The caret's x as painted (`table_caret_pos`).
                 let bidi = gpui_bidi::map_of_wrapped(wl, map.len().saturating_sub(1));
                 point(px(bidi.x_for_index(display)), px(0.))
             } else {
                 cell_line_pos(wl, display, line_h, self.caret_upstream())?
             };
-            let caret_row = above + ((pos.y / line_h).round() as usize);
-            (align_off(wl.width()) + pos.x, caret_row)
+            let row = (pos.y / line_h).round() as usize;
+            (align_off(visual_row(wl, row).1) + pos.x, above + row)
         };
         let x = goal.unwrap_or(x);
         let target_row = caret_row as i64 + dir as i64;
         if (0..rows as i64).contains(&target_row) {
             return self
                 .cell_hit_at(row, cell, x, Some(target_row as usize), window)
-                .map(|(offset, upstream)| (offset, upstream, x));
+                .map(|(offset, upstream)| match passed {
+                    // A later row of that name reads as its start too. (From
+                    // the end of the row above, its start is a move.)
+                    Some(name)
+                        if dir > 0
+                            && offset <= cursor - col + name.start
+                            && !self.caret_upstream() =>
+                    {
+                        (cursor - col + name.end, false, x)
+                    }
+                    _ => (offset, upstream, x),
+                });
         }
         // The same column on the adjacent table row.
         let mut r = row as i64 + dir as i64;
@@ -337,16 +345,16 @@ impl EditorState {
     ) -> Option<(usize, bool)> {
         let t = self.table_rows.get(row).and_then(Option::as_ref)?;
         let cell = cell.min(t.cell_ranges.len().checked_sub(1)?);
-        let content = t.cells.get(cell)?;
         let font = self
             .paint_font
             .clone()
             .unwrap_or_else(|| window.text_style().font());
         let line_h = self.font_size * LINE_HEIGHT_RATIO;
         let (cf, avail, align_off) = cell_layout(t, cell, &font);
-        let rows: usize = shape_cell_lines(
+        let rows: usize = row_cell_lines(
             window,
-            content,
+            t,
+            cell,
             &cf,
             self.font_size,
             Some(avail),
@@ -359,7 +367,8 @@ impl EditorState {
         let target_row = row_in_cell.unwrap_or(0).min(rows - 1);
         let target = point(x, line_h * (target_row as f32 + 0.5));
         let (offset, upstream) = cell_offset_for_point(
-            content,
+            t,
+            cell,
             target,
             avail,
             align_off,
@@ -406,7 +415,8 @@ impl EditorState {
                 Some(Some(nt)) if !nt.is_separator && !nt.cell_ranges.is_empty() => {
                     let tc = cell.min(nt.cell_ranges.len() - 1);
                     let cr = &nt.cell_ranges[tc];
-                    return Some(starts[ru] + cr.start + intra.min(cr.end - cr.start));
+                    let at = starts[ru] + cr.start + intra.min(cr.end - cr.start);
+                    return Some(self.content.floor_char_boundary(at));
                 }
                 Some(Some(_)) => r += dir as isize, // separator — skip past it
                 // A non-table row next to the table: exit onto it at the same byte
@@ -751,6 +761,8 @@ impl EditorState {
             .unwrap_or_else(|| window.text_style().font());
         let natural = table_column_widths(
             &lines,
+            &self.line_starts(),
+            &self.display_substitutions(),
             &region,
             window,
             &font,
@@ -849,6 +861,8 @@ impl EditorState {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn table_column_widths(
     lines: &[&str],
+    starts: &[usize],
+    names: &[(Range<usize>, SharedString)],
     region: &markdown_syntax::TableRegion,
     window: &mut Window,
     base_font: &Font,
@@ -874,46 +888,17 @@ pub(crate) fn table_column_widths(
         if li == region.lines.start + 1 {
             continue; // skip the |---| separator
         }
-        let header = li == region.lines.start;
-        for (c, cell) in markdown_syntax::table_cells(lines[li])
-            .iter()
-            .enumerate()
-            .take(cols)
-        {
-            if cell.is_empty() {
-                continue;
-            }
-            let mut font = base_font.clone();
-            if header {
-                font.weight = gpui::FontWeight::BOLD;
-            }
+        let font = cell_font(base_font, li == region.lines.start);
+        let line_names = line_local_names(names, starts[li], starts[li] + lines[li].len());
+        let cells = markdown_syntax::table_cell_ranges(lines[li]);
+        for (c, cell) in cells.into_iter().enumerate().take(cols) {
+            let names = cell_names(&line_names, &cell);
+            let content = &lines[li][cell];
             // A `<br>` cell is as wide as its widest line.
-            let mut start = 0;
-            let mut parts = Vec::new();
-            for tag in cell_breaks(cell) {
-                parts.push(&cell[start..tag.start]);
-                start = tag.end;
-            }
-            parts.push(&cell[start..]);
-            for part in parts.into_iter().filter(|p| !p.is_empty()) {
-                let run = TextRun {
-                    len: part.len(),
-                    font: font.clone(),
-                    color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let w = window
-                    .text_system()
-                    .shape_line(
-                        SharedString::from(part.to_string()),
-                        font_size,
-                        &[run],
-                        None,
-                    )
-                    .width();
-                widths[c] = widths[c].max(w + pad * 2.);
+            for line in
+                shape_cell_lines(window, content, &font, font_size, None, color, &[], &names)
+            {
+                widths[c] = widths[c].max(line.line.width() + pad * 2.);
             }
         }
     }
@@ -991,26 +976,26 @@ fn cell_font(font: &Font, is_header: bool) -> Font {
     f
 }
 
-/// Shape a table cell's `content` into a single (unwrapped) line, for exact
-/// caret / hit-test geometry that matches the kerned glyphs `paint_table_row`
-/// renders (measuring prefixes in isolation drifts by their kerning).
-fn shape_cell(
-    window: &mut Window,
-    content: &str,
-    font: &Font,
-    font_size: Pixels,
-    wrap: Option<Pixels>,
-    color: Hsla,
-    tints: &[(Range<usize>, Hsla)],
-) -> Option<(WrappedLine, Vec<usize>)> {
-    let (display, runs, map) = cell_runs(content, font, color, tints);
-    let line = window
-        .text_system()
-        .shape_text(display.into(), font_size, &runs, wrap, None)
-        .ok()?
-        .into_iter()
-        .next()?;
-    Some((line, map))
+/// Names drawn in other wording, by source range.
+type Names = [(Range<usize>, SharedString)];
+
+/// The names wholly inside `start..end` of the source, from `start`.
+pub(crate) fn line_local_names(
+    names: &Names,
+    start: usize,
+    end: usize,
+) -> Vec<(Range<usize>, SharedString)> {
+    names[names.partition_point(|(r, _)| r.end <= start)..]
+        .iter()
+        .take_while(|(r, _)| r.start < end)
+        .filter(|(r, _)| r.start >= start && r.end <= end)
+        .map(|(r, name)| (r.start - start..r.end - start, name.clone()))
+        .collect()
+}
+
+/// A line's names wholly inside its `cell`, from the cell's start.
+fn cell_names(names: &Names, cell: &Range<usize>) -> Vec<(Range<usize>, SharedString)> {
+    line_local_names(names, cell.start, cell.end)
 }
 
 /// Byte ranges of the `<br>`, `<br/>` and `<br />` tags in a table cell:
@@ -1019,54 +1004,76 @@ pub(crate) fn cell_breaks(content: &str) -> Vec<Range<usize>> {
     mdoc_markdown::tables::table_cell_breaks(content)
 }
 
-/// One `<br>`-separated line of a table cell, shaped at the cell's width.
+/// One line of a table cell, shaped at the cell's width: what stands between
+/// two `<br>`, or one visual row of it when it wraps and holds right-to-left
+/// text, which gpui does not wrap in reading order.
 pub(crate) struct CellLine {
     pub(crate) line: WrappedLine,
     /// Display index → byte offset within the whole cell.
     pub(crate) map: Vec<usize>,
-    /// The segment's byte range within the cell, tags excluded.
+    /// The line's byte range within the cell, tags excluded. One that only
+    /// goes on with a name begun above starts past every offset, so the
+    /// name's start is found on its first line.
     pub(crate) range: Range<usize>,
     /// Visual rows the segment takes (its wraps + 1).
     pub(crate) rows: usize,
 }
 
-/// Shape a cell as its `<br>`-separated lines. The whole cell is styled first,
-/// so bold or a link spanning a `<br>` keeps its formatting on both lines; the
-/// styled text is then cut at the tags. A cell without `<br>` is one line,
-/// exactly as [`shape_cell`] shapes it.
-pub(crate) fn shape_cell_lines(
+/// Row `t`'s cell `c` as its lines, each name in the wording and colour it
+/// is drawn in. Every path of a drawn table shapes a cell through this, so
+/// its height, paint, caret, clicks and underlines agree.
+fn row_cell_lines(
     window: &mut Window,
-    content: &str,
+    t: &TableRow,
+    c: usize,
     font: &Font,
     font_size: Pixels,
     wrap: Option<Pixels>,
     color: Hsla,
 ) -> Vec<CellLine> {
-    shape_tinted_cell_lines(window, content, font, font_size, wrap, color, &[])
+    let (Some(content), Some(range)) = (t.cells.get(c), t.cell_ranges.get(c)) else {
+        return Vec::new();
+    };
+    let tints: Vec<(Range<usize>, Hsla)> = (t.tints.iter())
+        .filter_map(|(r, tint)| {
+            let (s, e) = (r.start.max(range.start), r.end.min(range.end));
+            (s < e).then(|| (s - range.start..e - range.start, *tint))
+        })
+        .collect();
+    let names = cell_names(&t.names, range);
+    shape_cell_lines(
+        window, content, font, font_size, wrap, color, &tints, &names,
+    )
 }
 
-/// A cell's styled display, runs and display-to-source map, each run
-/// recoloured over `tints` (cell-local source ranges: a name's colour).
+/// A cell's styled display, runs and display-to-source map: `names` drawn in
+/// their wording and runs recoloured over `tints` (cell-local source ranges).
 fn cell_runs(
     content: &str,
     font: &Font,
     color: Hsla,
     tints: &[(Range<usize>, Hsla)],
+    names: &Names,
 ) -> (String, Vec<TextRun>, Vec<usize>) {
     let mut style = markdown_syntax::search_style();
     style.code = color;
     style.link = color;
     style.mono = font.clone();
-    let (display, runs, map) = markdown_syntax::hidden_runs(content, font, color, &[], 0, &style);
-    if tints.is_empty() {
-        return (display, runs, map);
+    let mut shown = markdown_syntax::hidden_runs(content, font, color, &[], 0, &style);
+    if !names.is_empty() {
+        shown = markdown_syntax::splice_names(&shown.0, &shown.1, &shown.2, names);
     }
-    let runs = tint_runs(&display, &runs, Some(&map), tints);
-    (display, runs, map)
+    if !tints.is_empty() {
+        shown.1 = tint_runs(&shown.0, &shown.1, Some(&shown.2), tints);
+    }
+    shown
 }
 
-/// [`shape_cell_lines`], with `tints` recolouring the cell's runs.
-pub(crate) fn shape_tinted_cell_lines(
+/// Shape a cell as its `<br>`-separated lines. The whole cell is styled first,
+/// so bold or a link spanning a `<br>` keeps its formatting on both lines; the
+/// styled text is then cut at the tags.
+#[allow(clippy::too_many_arguments)]
+fn shape_cell_lines(
     window: &mut Window,
     content: &str,
     font: &Font,
@@ -1074,82 +1081,117 @@ pub(crate) fn shape_tinted_cell_lines(
     wrap: Option<Pixels>,
     color: Hsla,
     tints: &[(Range<usize>, Hsla)],
+    names: &Names,
 ) -> Vec<CellLine> {
-    let breaks = cell_breaks(content);
-    if breaks.is_empty() {
-        return shape_cell(window, content, font, font_size, wrap, color, tints)
-            .map(|(line, map)| {
-                let rows = line.wrap_boundaries().len() + 1;
-                vec![CellLine {
-                    line,
-                    map,
-                    range: 0..content.len(),
-                    rows,
-                }]
-            })
-            .unwrap_or_default();
+    let (display, runs, map) = cell_runs(content, font, color, tints, names);
+    let shown = |at: usize| map.partition_point(|&m| m < at).min(display.len());
+    // Where the source goes on from display byte `from`, within its line.
+    let goes_on = |from: usize, to: usize| {
+        let before = map[from.saturating_sub(1)];
+        let own = map[from..=to].iter().find(|&&m| from == 0 || m > before);
+        own.copied().unwrap_or(usize::MAX)
+    };
+    // The tags, which show literally: each one's display bytes, with its
+    // source range unless it is in a name's wording.
+    let mut tags: Vec<(Range<usize>, Option<Range<usize>>)> = (cell_breaks(content).into_iter())
+        .filter(|tag| {
+            !names
+                .iter()
+                .any(|(name, _)| name.start <= tag.start && tag.end <= name.end)
+        })
+        .map(|tag| (shown(tag.start)..shown(tag.end), Some(tag)))
+        .collect();
+    for (name, wording) in names {
+        let at = shown(name.start);
+        if display[at..].starts_with(&**wording) {
+            let own = cell_breaks(wording).into_iter();
+            tags.extend(own.map(|tag| (at + tag.start..at + tag.end, None)));
+        }
     }
-    let (display, runs, map) = cell_runs(content, font, color, tints);
+    tags.sort_by_key(|(tag, _)| tag.start);
     // Each line: its display bytes and its source range between tags.
     let mut lines = Vec::new();
-    let (mut from, mut source_from) = (0, 0);
-    for tag in &breaks {
-        // A tag shows literally, so its bytes are one display run.
-        let start = map.partition_point(|&m| m < tag.start).min(display.len());
-        let end = map.partition_point(|&m| m < tag.end).min(display.len());
-        lines.push((from..start, source_from..tag.start));
-        from = end;
-        source_from = tag.end;
+    let (mut from, mut source_from) = (0, Some(0));
+    for (tag, source) in tags {
+        let start = source_from.unwrap_or_else(|| goes_on(from, tag.start));
+        let end = source
+            .as_ref()
+            .map_or(map[tag.start], |source| source.start);
+        lines.push((from..tag.start, start..end));
+        from = tag.end;
+        source_from = source.map(|source| source.end);
     }
-    lines.push((from..display.len(), source_from..content.len()));
-    lines
-        .into_iter()
-        .filter_map(|(bytes, range)| {
-            let (text, line_runs, line_map) = if bytes.is_empty() {
-                // An empty line still takes a row; shape a space for its geometry.
-                let run = TextRun {
-                    len: 1,
-                    font: font.clone(),
-                    color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                (" ".to_string(), vec![run], vec![range.start, range.start])
-            } else {
-                let mut cut = Vec::new();
-                let mut at = 0;
-                for run in &runs {
-                    let (a, b) = (at.max(bytes.start), (at + run.len).min(bytes.end));
-                    if a < b {
-                        cut.push(TextRun {
-                            len: b - a,
-                            ..run.clone()
-                        });
-                    }
-                    at += run.len;
-                }
-                (
-                    display[bytes.clone()].to_string(),
-                    cut,
-                    map[bytes.start..=bytes.end].to_vec(),
-                )
+    let start = source_from.unwrap_or_else(|| goes_on(from, display.len()));
+    lines.push((from..display.len(), start..content.len()));
+    let mut shaped = Vec::new();
+    for (bytes, range) in lines {
+        let (text, line_runs, line_map) = if bytes.is_empty() {
+            // An empty line still takes a row; shape a space for its geometry.
+            let run = TextRun {
+                len: 1,
+                font: font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
             };
-            let line = window
-                .text_system()
-                .shape_text(text.into(), font_size, &line_runs, wrap, None)
-                .ok()?
-                .into_iter()
-                .next()?;
-            let rows = line.wrap_boundaries().len() + 1;
-            Some(CellLine {
-                line,
-                map: line_map,
-                range,
-                rows,
-            })
-        })
-        .collect()
+            let at = match range.start {
+                usize::MAX => map[bytes.start],
+                at => at,
+            };
+            (" ".to_string(), vec![run], vec![at, at])
+        } else {
+            let mut cut = Vec::new();
+            let mut at = 0;
+            for run in &runs {
+                let (a, b) = (at.max(bytes.start), (at + run.len).min(bytes.end));
+                if a < b {
+                    cut.push(TextRun {
+                        len: b - a,
+                        ..run.clone()
+                    });
+                }
+                at += run.len;
+            }
+            (
+                display[bytes.clone()].to_string(),
+                cut,
+                map[bytes.start..=bytes.end].to_vec(),
+            )
+        };
+        let line = window
+            .text_system()
+            .shape_text(text.clone().into(), font_size, &line_runs, wrap, None)
+            .ok()
+            .and_then(|lines| lines.into_iter().next());
+        let Some(line) = line else {
+            continue;
+        };
+        let rows = line.wrap_boundaries().len() + 1;
+        if rows > 1 && mdoc_markdown::syntax::contains_rtl(&text) {
+            for row in gpui_bidi::layout_rows(&text, &line_runs, wrap, font_size, window) {
+                let (from, to) = (row.start, row.start + row.len);
+                let start = match from {
+                    0 => range.start,
+                    _ => goes_on(bytes.start + from, bytes.start + to),
+                };
+                shaped.push(CellLine {
+                    line: row.line,
+                    range: start..line_map[to],
+                    map: line_map[from..=to].to_vec(),
+                    rows: 1,
+                });
+            }
+            continue;
+        }
+        shaped.push(CellLine {
+            line,
+            map: line_map,
+            range,
+            rows,
+        });
+    }
+    shaped
 }
 
 /// The cell line holding byte `offset`: an offset inside a `<br>` tag belongs
@@ -1253,25 +1295,20 @@ pub(crate) fn cell_span_width(col_widths: &[Pixels], cells_len: usize, c: usize)
 
 pub(crate) fn table_row_wrap_rows(
     window: &mut Window,
-    cells: &[SharedString],
-    col_widths: &[Pixels],
-    is_header: bool,
+    t: &TableRow,
     font: &Font,
     font_size: Pixels,
 ) -> usize {
     let pad = px(TABLE_CELL_PAD);
-    let cf = cell_font(font, is_header);
+    let cf = cell_font(font, t.is_header);
     let mut rows = 1;
-    for (c, cell) in cells.iter().enumerate() {
-        if cell.is_empty() {
-            continue;
-        }
-        let cw = cell_span_width(col_widths, cells.len(), c);
+    for c in 0..t.cells.len() {
+        let cw = cell_span_width(&t.col_widths, t.cells.len(), c);
         if cw == px(0.) {
             continue;
         }
         let avail = (cw - pad * 2.).max(px(8.));
-        let lines = shape_cell_lines(window, cell, &cf, font_size, Some(avail), Hsla::default());
+        let lines = row_cell_lines(window, t, c, &cf, font_size, Some(avail), Hsla::default());
         rows = rows.max(lines.iter().map(|line| line.rows).sum());
     }
     rows
@@ -1307,6 +1344,22 @@ fn cell_layout(
         }
     };
     (cell_font(font, t.is_header), avail, align_off)
+}
+
+/// Where visual row `row` of `line` starts and ends, as display indices, and
+/// its width: each row is aligned in its cell on its own.
+fn visual_row(line: &WrappedLine, row: usize) -> (Range<usize>, Pixels) {
+    let layout = &line.unwrapped_layout;
+    let wrap = |k: usize| {
+        let wrap = line.wrap_boundaries().get(k)?;
+        Some(layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index)
+    };
+    let start = row.checked_sub(1).and_then(wrap).unwrap_or(0);
+    let Some(end) = wrap(row) else {
+        return (start..line.len(), layout.width - layout.x_for_index(start));
+    };
+    let width = layout.x_for_index(end) - layout.x_for_index(start);
+    (start..end, width)
 }
 
 /// A caret's position in one shaped cell line with affinity: on a wrap
@@ -1356,16 +1409,15 @@ pub(crate) fn table_caret_pos(
     let content = t.cells.get(cell)?;
     let in_cell = col.saturating_sub(range.start).min(content.len());
     let cell_x = left + col_offset(&t.col_widths, t.cell_ranges.len(), cell, t.rtl);
-    let cw = cell_span_width(&t.col_widths, t.cell_ranges.len(), cell);
     // The header is bold, so shape with the bold font or the caret lands left of
     // the (wider) bold glyphs; position_for_index gives the exact kerned x — and,
     // shaped at the cell's width, the wrap row's y for drag-narrowed columns.
-    let cf = cell_font(font, t.is_header);
+    let (cf, avail, align_off) = cell_layout(t, cell, font);
     let line_h = font_size * LINE_HEIGHT_RATIO;
-    let avail = (cw - pad * 2.).max(px(8.));
-    let lines = shape_cell_lines(
+    let lines = row_cell_lines(
         window,
-        content,
+        t,
+        cell,
         &cf,
         font_size,
         Some(avail),
@@ -1383,36 +1435,26 @@ pub(crate) fn table_caret_pos(
         .partition_point(|&offset| offset < in_line)
         .min(source_map.len().saturating_sub(1));
     let mut pos = cell_line_pos(wl, display_offset, line_h, upstream).unwrap_or_default();
+    let align_off = align_off(visual_row(wl, (pos.y / line_h).round() as usize).1);
     pos.y += line_h * above as f32;
-    let wrapped = !wl.wrap_boundaries().is_empty();
     // A cell holding right-to-left text needs the same index↔x map the rest of
     // the editor uses: gpui's `position_for_index` collapses every offset in an
     // RTL run onto one x, which is a caret that won't move through the word.
-    // Only an unwrapped cell can use it — a map's x's run along the single
-    // pre-wrap line (same limit as elsewhere).
-    if !wrapped && mdoc_markdown::syntax::contains_rtl(&content[range.clone()]) {
+    // Such a line is one visual row.
+    if mdoc_markdown::syntax::contains_rtl(&wl.text) {
         let map = gpui_bidi::map_of_wrapped(wl, source_map.len().saturating_sub(1));
         pos.x = px(map.x_for_index(display_offset));
     }
-    let full_w = wl.width();
-    // Alignment shifts only unwrapped content (a wrapped cell fills its width).
-    let align_off = if wrapped {
-        px(0.)
-    } else {
-        match t.aligns.get(cell) {
-            Some(markdown_syntax::Align::Center) => (avail - full_w).max(px(0.)) / 2.,
-            Some(markdown_syntax::Align::Right) => (avail - full_w).max(px(0.)),
-            _ => px(0.),
-        }
-    };
     Some((cell_x + pad + align_off + pos.x, pos.y, cell, in_cell))
 }
 
 /// The byte offset within `content` whose rendered x (from the text's left edge)
 /// is closest to `target` — hit-tests a click inside a table cell, using the
 /// shaped line so it matches the kerned glyphs.
+#[allow(clippy::too_many_arguments)]
 fn cell_offset_for_point(
-    content: &str,
+    t: &TableRow,
+    cell: usize,
     target: Point<Pixels>,
     wrap: Pixels,
     align: impl Fn(Pixels) -> Pixels,
@@ -1421,9 +1463,10 @@ fn cell_offset_for_point(
     window: &mut Window,
 ) -> (usize, bool) {
     let line_h = font_size * LINE_HEIGHT_RATIO;
-    let lines = shape_cell_lines(
+    let lines = row_cell_lines(
         window,
-        content,
+        t,
+        cell,
         font,
         font_size,
         Some(wrap),
@@ -1443,34 +1486,94 @@ fn cell_offset_for_point(
     let Some(CellLine {
         line: wl,
         map: source_map,
-        range,
         ..
     }) = found
     else {
         return (0, false);
     };
-    let target = point((target.x - align(wl.width())).max(px(0.)), target.y - top);
-    if wl.wrap_boundaries().is_empty()
-        && mdoc_markdown::syntax::contains_rtl(&content[range.clone()])
-    {
+    let y = (target.y - top)
+        .max(px(0.))
+        .min(wl.size(line_h).height - px(1.));
+    let row = (f32::from(y) / f32::from(line_h).max(1.0)).floor().max(0.) as usize;
+    let x = (target.x - align(visual_row(wl, row).1)).max(px(0.));
+    if mdoc_markdown::syntax::contains_rtl(&wl.text) {
         // Same reason as the caret above, in reverse.
         let map = gpui_bidi::map_of_wrapped(wl, source_map.len().saturating_sub(1));
         return (
-            source_map[map
-                .index_for_x(f32::from(target.x))
-                .min(source_map.len() - 1)],
+            source_map[map.index_for_x(f32::from(x)).min(source_map.len() - 1)],
             false,
         );
     }
-    let y = target.y.max(px(0.)).min(wl.size(line_h).height - px(1.));
-    let (Ok(i) | Err(i)) = wl.closest_index_for_position(point(target.x, y), line_h);
+    let (Ok(i) | Err(i)) = wl.closest_index_for_position(point(x, y), line_h);
     // Past a wrapped row's end: that row's wrap boundary, kept on the row.
-    let row = (f32::from(y) / f32::from(line_h).max(1.0)).floor().max(0.) as usize;
     let ends_row = wl
         .wrap_boundaries()
         .get(row)
         .is_some_and(|w| wl.unwrapped_layout.runs[w.run_ix].glyphs[w.glyph_ix].index == i);
     (source_map[i.min(source_map.len() - 1)], ends_row)
+}
+
+/// Where the source columns `cols` of a row are drawn, `left` being the
+/// table's: a box for each visual row of each cell they reach, the spaces at
+/// its ends left out, its top from the row's first line of text.
+pub(crate) fn cell_range_boxes(
+    t: &TableRow,
+    cols: Range<usize>,
+    left: Pixels,
+    font: &Font,
+    font_size: Pixels,
+    window: &mut Window,
+) -> Vec<Bounds<Pixels>> {
+    let line_h = font_size * LINE_HEIGHT_RATIO;
+    let mut boxes = Vec::new();
+    for (c, cell) in t.cell_ranges.iter().enumerate() {
+        let (from, to) = (cols.start.max(cell.start), cols.end.min(cell.end));
+        if from >= to {
+            continue;
+        }
+        let (from, to) = (from - cell.start, to - cell.start);
+        let x = left + col_offset(&t.col_widths, t.cells.len(), c, t.rtl) + px(TABLE_CELL_PAD);
+        let (cf, avail, align_off) = cell_layout(t, c, font);
+        let mut top = px(0.);
+        let lines = row_cell_lines(window, t, c, &cf, font_size, Some(avail), Hsla::default());
+        for CellLine {
+            line, map, rows, ..
+        } in lines
+        {
+            let shown = |at: usize| map.partition_point(|&offset| offset < at).min(line.len());
+            let (a, b) = (shown(from), shown(to));
+            let text: &str = &line.text;
+            let layout = &line.unwrapped_layout;
+            let mut add = |row: usize, x0: Pixels, x1: Pixels, row_w: Pixels| {
+                let origin = point(x + align_off(row_w) + x0, top + line_h * row as f32);
+                boxes.push(Bounds::new(origin, size(x1 - x0, line_h)));
+            };
+            if mdoc_markdown::syntax::contains_rtl(text) {
+                let bidi = gpui_bidi::map_of_wrapped(&line, line.len());
+                let word = text.get(a..b).unwrap_or_default().trim_end();
+                for (x0, x1) in bidi.rects_for_range(a..a + word.len()) {
+                    add(0, px(x0), px(x1), line.width());
+                }
+            } else {
+                for row in 0..rows {
+                    let (shown, width) = visual_row(&line, row);
+                    let (a, b) = (a.max(shown.start), b.min(shown.end));
+                    if a >= b {
+                        continue;
+                    }
+                    let word = text[a..b].trim_start();
+                    let a = b - word.len();
+                    let b = a + word.trim_end().len();
+                    if a < b {
+                        let x = |index| layout.x_for_index(index) - layout.x_for_index(shown.start);
+                        add(row, x(a), x(b), width);
+                    }
+                }
+            }
+            top += line_h * rows as f32;
+        }
+    }
+    boxes
 }
 
 /// Paint a table row as a grid (W4c): a top border (+ bottom on the last row),
@@ -1541,7 +1644,7 @@ pub(crate) fn paint_table_row(
                 t.border,
             ));
         }
-        if let Some(cell) = t.cells.get(c).filter(|s| !s.is_empty()) {
+        if t.cells.get(c).is_some_and(|s| !s.is_empty()) {
             // Shaped at the cell's width so a drag-narrowed column word-wraps
             // (the row height already reserves the wrap rows). Top-anchored at
             // the single-line pad, not centered — wraps grow downward. A short
@@ -1561,31 +1664,7 @@ pub(crate) fn paint_table_row(
                 size(avail, (row_h - px(12.)).max(line_h)),
             );
             let mut y = origin.y + px(6.);
-            // A name's colour (For AI's alias) on this cell's part of the
-            // line's tints, made cell-local.
-            let tints: Vec<(Range<usize>, Hsla)> = t
-                .cell_ranges
-                .get(c)
-                .filter(|r| r.len() == cell.len())
-                .map(|cr| {
-                    t.tints
-                        .iter()
-                        .filter_map(|(r, tint)| {
-                            let (s, e) = (r.start.max(cr.start), r.end.min(cr.end));
-                            (s < e).then(|| ((s - cr.start)..(e - cr.start), *tint))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            for line in shape_tinted_cell_lines(
-                window,
-                cell,
-                &cell_font,
-                font_size,
-                Some(avail),
-                color,
-                &tints,
-            ) {
+            for line in row_cell_lines(window, t, c, &cell_font, font_size, Some(avail), color) {
                 let _ = line
                     .line
                     .paint(point(x + pad, y), line_h, align, Some(clip), window, cx);
