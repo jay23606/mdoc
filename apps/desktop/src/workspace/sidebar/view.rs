@@ -130,9 +130,12 @@ impl Workspace {
     pub(in crate::workspace) fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.window.theme.get();
         let expanded = self.sidebar.visible();
+        // Settings owns the window while open (#1430): its own list, no
+        // history to navigate behind it.
+        let settings = self.settings.read(cx).open;
         let panel_width = self.sidebar.width();
         let outline = self.outline_shown(cx);
-        let rows = if outline {
+        let rows = if outline || settings {
             Vec::new()
         } else {
             self.tree_view(cx)
@@ -171,12 +174,17 @@ impl Workspace {
                                 expanded,
                                 theme,
                             ))
-                            .when(expanded, |v| v.child(self.navigation_buttons(cx)))
+                            .when(expanded && !settings, |v| {
+                                v.child(self.navigation_buttons(cx))
+                            })
                             .into_any_element(),
                     ),
                 )
-                .children(self.outline_switch(cx))
-                .when(!outline, |v| v.child(self.sidebar_nav(cx)))
+                .when(settings, |v| {
+                    v.child(self.settings.update(cx, |panel, cx| panel.sidebar_list(cx)))
+                })
+                .when(!settings, |v| v.children(self.outline_switch(cx)))
+                .when(!outline && !settings, |v| v.child(self.sidebar_nav(cx)))
                 // Above the scrolling list, so it shows however long it is.
                 .when(self.sidebar.drop_refused(), |v| {
                     v.child(
@@ -188,8 +196,8 @@ impl Workspace {
                             .child(text::FILES_CANNOT_OPEN),
                     )
                 })
-                .when(outline, |v| v.child(self.outline_list(cx)))
-                .when(!outline, |v| {
+                .when(outline && !settings, |v| v.child(self.outline_list(cx)))
+                .when(!outline && !settings, |v| {
                     v.child(
                         div()
                             .id("sidebar-tree")
@@ -262,7 +270,7 @@ impl Workspace {
                             false,
                             theme,
                         ))
-                        .child(self.navigation_buttons(cx)),
+                        .when(!settings, |v| v.child(self.navigation_buttons(cx))),
                 ))
             })
             .child(div().size_full().overflow_hidden().child(content))
@@ -437,25 +445,29 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        nav_row("Settings", ui::Icon::Settings, text::SETTINGS, theme, false)
-                            .track_focus(&self.window.settings_focus)
-                            .flex_1()
-                            .when(dot, |v| {
-                                v.child(
-                                    div()
-                                        .when(cfg!(test), |v| {
-                                            v.debug_selector(|| "update-dot".into())
-                                        })
-                                        .size(px(crate::ui::tokens::NOTICE_DOT))
-                                        .rounded_full()
-                                        .bg(theme.sidebar_warning()),
-                                )
-                            })
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(Settings), cx)
-                            }),
-                    )
+                    // Settings open: Back and ⌘, leave it; no second way here.
+                    .when(self.settings.read(cx).open, |v| v.child(div().flex_1()))
+                    .when(!self.settings.read(cx).open, |v| {
+                        v.child(
+                            nav_row("Settings", ui::Icon::Settings, text::SETTINGS, theme, false)
+                                .track_focus(&self.window.settings_focus)
+                                .flex_1()
+                                .when(dot, |v| {
+                                    v.child(
+                                        div()
+                                            .when(cfg!(test), |v| {
+                                                v.debug_selector(|| "update-dot".into())
+                                            })
+                                            .size(px(crate::ui::tokens::NOTICE_DOT))
+                                            .rounded_full()
+                                            .bg(theme.sidebar_warning()),
+                                    )
+                                })
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Settings), cx)
+                                }),
+                        )
+                    })
                     .child(
                         ui::header_icon_untipped(
                             "theme-toggle",

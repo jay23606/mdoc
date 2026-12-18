@@ -48,10 +48,11 @@ renders show the screens. Terms are in
 - The 8 most recently viewed documents stay live; a ninth evicts the least
   recent once its autosave is written. Close (`⌘W`) shows Home and keeps the
   window and the view.
-- The hidden sidebar leaves no rail; its toggle and ‹ › keep their places.
-- The Original's one bar holds page, zoom and find; the rest is in ⋯, and
-  zoom joins it first when room runs short.
-- For AI's line leads with Ready to copy or what is left to decide.
+- Settings is a page (#1430); Esc and Back restore focus.
+- Detection sensitivity has three steps.
+- The hidden sidebar leaves no rail; its toggle and ‹ › stay put.
+- The Original's one bar holds page, zoom and find; the rest is in ⋯.
+- For AI's line leads with its state.
 
 ## Documents
 

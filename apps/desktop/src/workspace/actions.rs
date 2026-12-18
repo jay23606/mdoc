@@ -102,9 +102,20 @@ impl Workspace {
         })
         .detach();
     }
+    /// The shelf, the tray and a comparison's Settings: open the page.
     pub(crate) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         self.settings.update(cx, |panel, cx| panel.show(window, cx));
+    }
+
+    /// ⌘, the menu and the sidebar's Settings: open the page, or leave it.
+    pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.read(cx).open {
+            self.settings
+                .update(cx, |panel, cx| panel.close(window, cx));
+        } else {
+            self.show_settings(window, cx);
+        }
     }
     pub(crate) fn open_comparison(
         &mut self,
