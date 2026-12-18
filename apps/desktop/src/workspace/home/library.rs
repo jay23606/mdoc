@@ -7,6 +7,7 @@ use crate::ui;
 use crate::workspace::cards::{Controls, DocumentCard, grid_columns};
 use crate::workspace::object_menu::MenuOf;
 use crate::workspace::palette::key;
+use crate::workspace::sidebar::tree_ui::{kind_word, shared_titles};
 use crate::workspace::{New, NewProject, Open, PasteAiResponse, Workspace, home};
 use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
 use mdoc_store::document_id::VaultId;
@@ -288,6 +289,7 @@ impl Workspace {
                 None => text::UNFILED.to_string(),
             }
         };
+        let shared = shared_titles(&documents);
         let now = home::now();
         let stacked = width < CONTINUE_STACKS;
         let columns = f32::from(columns);
@@ -303,6 +305,13 @@ impl Workspace {
             .flex_col()
             .gap(px(2.));
         for (i, card) in strip.cards.into_iter().enumerate() {
+            // Its format where the title is shared, as in the sidebar.
+            let format = match &card {
+                home::Card::Document { summary, .. } if shared.contains(summary.title.as_str()) => {
+                    Some(kind_word(summary))
+                }
+                _ => None,
+            };
             let (icon, title, place, alert) = match &card {
                 home::Card::Document { summary, .. } => (
                     ui::Icon::Document,
@@ -326,7 +335,7 @@ impl Workspace {
                 text::SAVED_REPLY
             };
             let age = home::age(card.at(), now);
-            let label = text::card_label(&title, &place, status, &age);
+            let label = text::card_label(&title, format, &place, status, &age);
             let focus = controls.focus_of(card.id(), cx);
             let of = match &card {
                 home::Card::Document { summary, .. } => {
@@ -376,6 +385,19 @@ impl Workspace {
                         .truncate()
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
                         .child(title);
+                    let title = div()
+                        .min_w_0()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
+                        .child(title)
+                        .children(format.map(|format| {
+                            div()
+                                .flex_shrink_0()
+                                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
+                                .text_color(p.header_muted)
+                                .child(format)
+                        }));
                     let place = div()
                         .min_w_0()
                         .truncate()
