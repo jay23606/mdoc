@@ -214,8 +214,7 @@ impl DocumentView {
         if self.compare.is_some() {
             self.close_compare(window, cx);
         }
-        // In a narrow window the Markdown pane must be the one shown.
-        self.original_selected = false;
+        self.leave_original(window, cx);
         self.search.replace_open = replace;
         self.search.open = true;
         self.refresh_markdown_search(SearchRefresh::Open, true, window, cx);
@@ -247,6 +246,15 @@ impl DocumentView {
         self.step_markdown_search(true, window, cx);
     }
 
+    /// Put find away, leaving focus where it is.
+    pub(crate) fn hide_markdown_search(&mut self, cx: &mut Context<Self>) {
+        self.search.invalidate();
+        self.search.open = false;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_search_matches(Vec::new(), None, cx)
+        });
+    }
+
     pub(crate) fn close_markdown_search(
         &mut self,
         _: &CloseMarkdownSearch,
@@ -256,11 +264,7 @@ impl DocumentView {
         if !self.search.open {
             return;
         }
-        self.search.invalidate();
-        self.search.open = false;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_search_matches(Vec::new(), None, cx)
-        });
+        self.hide_markdown_search(cx);
         window.focus(&self.editor.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
@@ -451,7 +455,7 @@ impl DocumentView {
         cx: &mut Context<Self>,
     ) -> bool {
         // For AI shows what is copied; it is read, never changed.
-        if self.reading_view() == crate::document::ReadingView::ForAi {
+        if self.comparing_texts() || self.reading_view() == crate::document::ReadingView::ForAi {
             self.search.status = Some(text::REPLACE_IN_TEXT.into());
             cx.notify();
             return false;
