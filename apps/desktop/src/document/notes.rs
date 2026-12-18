@@ -298,6 +298,38 @@ impl DocumentView {
 
     /// The header's "From AI reply": opens the reply on its page, or says
     /// it was deleted.
+    /// The sample's guide above its text: in Text, to For AI; in For AI, to
+    /// its reply, where the names come back (#1437).
+    pub(crate) fn sample_guide(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let reply = self.sample_reply.clone()?;
+        let theme = self.theme.get();
+        let (words, action) = if self.pii.for_ai() {
+            (text::SAMPLE_RESTORE, text::VIEW_SAMPLE_REPLY)
+        } else {
+            (text::SAMPLE_REPLACED, text::PREVIEW_FOR_AI)
+        };
+        let (strip, next) = ui::guide_strip("sample-guide", words, action, theme);
+        Some(
+            strip
+                .mb(px(20.))
+                .child(
+                    next.when(cfg!(test), |v| {
+                        v.debug_selector(|| "sample-guide-next".into())
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.pii.for_ai() {
+                            cx.emit(workspace::TabEvent::Reply(workspace::ReplyEvent::Open(
+                                reply.clone(),
+                            )));
+                        } else {
+                            this.show_for_ai(true, window, cx);
+                        }
+                    })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn reply_origin_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let from = self.from_reply.clone()?;
         let theme = self.theme.get();

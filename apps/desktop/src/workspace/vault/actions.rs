@@ -90,7 +90,7 @@ pub(super) fn key_unreadable(error: KeyError, root: Option<std::path::PathBuf>) 
 }
 
 /// The Vault's folder holds sealed objects (#1091 Decision 12's layout).
-pub(super) fn holds_objects(root: &std::path::Path) -> bool {
+pub(in crate::workspace) fn holds_objects(root: &std::path::Path) -> bool {
     root.join("manifest.enc").is_file()
         || ["docs", "projects", "replies"].iter().any(|dir| {
             std::fs::read_dir(root.join(dir)).is_ok_and(|mut entries| entries.next().is_some())
@@ -414,12 +414,16 @@ impl Workspace {
 
     // ----- The first-Project nudge -----
 
-    /// The nudge shows in the bell once the Vault holds a Project, until
-    /// it is closed or the key is shown.
+    /// The nudge shows in the bell once the Vault holds a Project of the
+    /// user's, not the sample's, until it is closed or the key is shown.
     pub(in crate::workspace) fn recovery_nudge(&self) -> bool {
         let dismissed = (self.window.preferences.borrow().current.as_ref())
             .is_none_or(|preferences| preferences.general.recovery_key_nudge_dismissed);
-        !dismissed && self.vault.vault().is_some() && !self.projects.is_empty()
+        if dismissed || self.vault.vault().is_none() || self.projects.summaries().is_empty() {
+            return false;
+        }
+        let samples = self.sample_projects();
+        (self.projects.summaries().iter()).any(|project| !samples.contains(&project.id))
     }
 
     pub(in crate::workspace) fn dismiss_recovery_nudge(&mut self, cx: &mut Context<Self>) {

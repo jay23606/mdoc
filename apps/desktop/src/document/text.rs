@@ -682,3 +682,11 @@ pub(crate) fn still_to_decide(names: usize) -> String {
 }
 /// The For AI pending link's action word.
 pub(crate) const REVIEW_LINK: &str = "Review";
+
+// ---- The sample's guide (#1437) -------------------------------------------
+
+pub(crate) const SAMPLE_REPLACED: &str = "This fictional agreement is ready to try. Underlined details are replaced when you copy for AI.";
+pub(crate) const PREVIEW_FOR_AI: &str = "Preview for AI";
+pub(crate) const SAMPLE_RESTORE: &str =
+    "This is what the AI would see. Open the sample reply to see the original names restored.";
+pub(crate) const VIEW_SAMPLE_REPLY: &str = "View sample reply";

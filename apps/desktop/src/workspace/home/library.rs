@@ -555,9 +555,19 @@ impl Workspace {
         } else {
             text::ALL_REVIEWED
         };
-        let label =
-            text::project_card_label(&name, &counts, alert.as_deref().unwrap_or(calm), &day);
+        let sample = project.sample;
+        let try_sample = sample
+            .then(|| self.sample_document(&project.summary.id))
+            .flatten();
+        // The sample's card is its way in: it opens the sample document.
+        let label = match &try_sample {
+            Some(_) => text::sample_card_label(&name, &counts),
+            None => {
+                text::project_card_label(&name, &counts, alert.as_deref().unwrap_or(calm), &day)
+            }
+        };
         let (open, menu_of) = (project.summary.id.clone(), of.clone());
+        let opens_sample = try_sample.clone();
         let row = SharedString::from(format!("{id}-row"));
         ui::reveal_focus(
             self.card_frame(id, label, name.clone().into(), of.clone(), &focus)
@@ -568,13 +578,17 @@ impl Workspace {
                         this.open_card_menu(menu_of.clone(), event.position, window, cx);
                     }),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_project_page(
+                .when(cfg!(test) && opens_sample.is_some(), |v| {
+                    v.debug_selector(|| "home-try-sample".into())
+                })
+                .on_click(cx.listener(move |this, _, window, cx| match &opens_sample {
+                    Some(document) => this.open_vault_document(document.clone(), window, cx),
+                    None => this.show_project_page(
                         &open,
                         crate::workspace::projects::project_page::Place::Header,
                         window,
                         cx,
-                    )
+                    ),
                 }))
                 .child(
                     div()
@@ -598,6 +612,7 @@ impl Workspace {
                                 .text_color(p.header_muted)
                                 .child(counts),
                         )
+                        .when(sample, |v| v.child(sample_tag(theme)))
                         .child(
                             self.object_more(
                                 format!("home-project-menu-{index}"),
@@ -611,7 +626,19 @@ impl Workspace {
                         ),
                 )
                 .child(self.card_title(name))
-                .child(self.card_foot(self.status_line(alert.as_deref(), calm, false), day)),
+                .child(match try_sample {
+                    // The sample's way in, where a status would be: the
+                    // card's own words, the whole card its button.
+                    Some(_) => self.card_foot(
+                        div()
+                            .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(p.header_fg)
+                            .child(format!("{} →", crate::workspace::sample::TRY)),
+                        String::new(),
+                    ),
+                    None => self.card_foot(self.status_line(alert.as_deref(), calm, false), day),
+                }),
             focus,
             controls.scroll.clone(),
         )
@@ -718,4 +745,18 @@ impl Workspace {
         let shade = self.window.theme.get().pdf_style().placeholder_bg;
         (self.home.drop.is_some_and(|n| n > 0)).then_some(shade.opacity(0.6))
     }
+}
+
+/// The sample's tag beside its counts (#1437).
+fn sample_tag(theme: crate::ui::style::Theme) -> gpui::Div {
+    let p = theme.pdf_style();
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .rounded(px(crate::ui::tokens::RADIUS_SMALL))
+        .border_1()
+        .border_color(p.border)
+        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
+        .text_color(p.header_muted)
+        .child(crate::workspace::sample::TAG)
 }
