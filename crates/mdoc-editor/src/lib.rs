@@ -53,7 +53,7 @@ pub use links::Link;
 use mdoc_editor_core::history::{EditKind, History};
 pub use mdoc_editor_core::turn_into::TurnKind;
 use mdoc_editor_core::{Blocks, TAB_INDENT, hidden, text, turn_into, words};
-use mdoc_history::SourceEdit;
+use mdoc_history::{Copied, SourceEdit};
 pub use mdoc_history::{EditorTransaction, HistoryPath};
 pub use table_menu::{EditTable, TableAction};
 mod transactions;
@@ -597,8 +597,8 @@ pub struct EditorState {
     typing_formats: Option<TypingFormats>,
     /// The link under a press, for its release.
     link_press: Option<Link>,
-    /// The pointer is over a link's words.
-    link_hover: bool,
+    /// The link whose words the pointer is over.
+    link_hover: Option<Link>,
     /// Clipboard metadata on every copy and cut (see
     /// [`Self::set_copy_metadata`]).
     copy_metadata: Option<String>,
@@ -885,7 +885,7 @@ impl EditorState {
             read_only: false,
             typing_formats: None,
             link_press: None,
-            link_hover: false,
+            link_hover: None,
             copy_metadata: None,
             copy_check: None,
             plain: false,
@@ -2479,7 +2479,9 @@ impl EditorState {
             cx.notify();
         }
 
-        let on_link = !self.is_selecting && self.link_hit(event.position, window).is_some();
+        let on_link = (!self.is_selecting)
+            .then(|| self.link_hit(event.position, window))
+            .flatten();
         if on_link != self.link_hover {
             self.link_hover = on_link;
             cx.notify();
@@ -2554,14 +2556,7 @@ impl EditorState {
         if self.table_menu.is_some() {
             return;
         }
-        // Repaint when the pointer brings up other table controls, or enters
-        // or leaves one.
-        let on = (self.table_controls.iter()).position(|(_, b, _)| b.contains(&event.position));
-        let hover = (self.table_spots_at(event.position), on);
-        if hover != self.table_hover {
-            self.table_hover = hover;
-            cx.notify();
-        }
+        self.hover_table_controls(event.position, cx);
         // Repaint the column-resize border accent as the pointer crosses a band
         // (the cursor comes from the hitbox; the painted line needs a frame).
         let on_band = self
@@ -3119,6 +3114,20 @@ impl EditorState {
         (row, row)
     }
 
+    /// Repaint when the pointer brings up other table controls, or enters or
+    /// leaves one.
+    pub(crate) fn hover_table_controls(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.table_menu.is_some() || self.layout_is_stale() {
+            return;
+        }
+        let on = (self.table_controls.iter()).position(|(_, b, _)| b.contains(&at));
+        let hover = (self.table_spots_at(at), on);
+        if hover != self.table_hover {
+            self.table_hover = hover;
+            cx.notify();
+        }
+    }
+
     /// The row whose gutter grip the pointer would hover (the event-time
     /// mirror of prepaint's grip computation, for repaint change-detection).
     fn grip_hover_row_at(&self, position: Point<Pixels>) -> Option<usize> {
@@ -3191,7 +3200,7 @@ impl EditorState {
     fn apply_line_drag(&mut self, bs: usize, be: usize, t: usize, cx: &mut Context<Self>) {
         // The drag's rows name the text it started on; an edit since (an
         // undo, a host's `set_text`) would move other lines.
-        if self.line_drag_gen != self.content_gen {
+        if self.read_only || self.line_drag_gen != self.content_gen {
             return;
         }
         let starts = self.line_starts();
@@ -3219,6 +3228,16 @@ impl EditorState {
             if t < n {
                 new.push('\n');
             }
+            self.history.copying(vec![
+                Copied {
+                    from: after_block..target_off,
+                    to: block_start,
+                },
+                Copied {
+                    from: block_start..block_end,
+                    to: block_start + rest_len,
+                },
+            ]);
             self.replace_range(block_start..target_off, &new, cx);
             let caret = block_start + rest_len;
             self.selected_range = caret..caret;
@@ -3229,6 +3248,16 @@ impl EditorState {
             let mut new = block_text.clone();
             new.push('\n');
             new.push_str(&between[..between.len().saturating_sub(1)]);
+            self.history.copying(vec![
+                Copied {
+                    from: block_start..block_end,
+                    to: target_off,
+                },
+                Copied {
+                    from: target_off..block_start.saturating_sub(1),
+                    to: target_off + block_text.len() + 1,
+                },
+            ]);
             self.replace_range(target_off..block_end, &new, cx);
             self.selected_range = target_off..target_off;
         }
@@ -4033,7 +4062,7 @@ impl Render for EditorState {
             .relative()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .cursor(if self.link_hover {
+            .cursor(if self.link_hover.is_some() {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::IBeam

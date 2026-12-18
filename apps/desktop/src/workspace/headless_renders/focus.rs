@@ -136,6 +136,14 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
             v.show_reading_view(crate::document::ReadingView::Original, window, cx)
         });
     })?;
+    // Its last page, where Next is dimmed; Compare shows the first.
+    d.settle()?;
+    d.change(|w, _, cx| {
+        let pdf = (w.active_view().unwrap().read(cx).preview.pdf())
+            .expect("the Original")
+            .clone();
+        pdf.update(cx, |pdf, cx| pdf.go_to_page(1, cx));
+    })?;
     d.capture_with("focus-original", json!({}))?;
     restore(d)?;
     // Compare's menu, then both pairs.
@@ -199,6 +207,21 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
         let link = editor.link_at(editor.selection().start).expect("a link");
         v.show_link(link, cx);
     })?;
+    // The pointer on its words: the line is at full strength.
+    d.settle()?;
+    let words = d.change(|w, _, cx| {
+        let editor = w.active_view().unwrap().read(cx).editor.read(cx);
+        let at = editor.text().find("agreed wording").expect("the words");
+        let (place, text) = (
+            editor.local_offset_bounds(at + 3).expect("painted"),
+            editor.painted_bounds().expect("painted"),
+        );
+        place.center() + text.origin
+    })?;
+    d.cx.update_window(d.window, |_, window, cx| {
+        window.simulate_mouse_move(words, cx)
+    })
+    .map_err(|e| e.to_string())?;
     d.capture_with("link-card", json!({}))?;
     restore(d)?;
     link(d)?;
@@ -325,7 +348,7 @@ fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result
             let view = w.active_view().unwrap().read(cx);
             let editor = view.editor.read(cx);
             let row = editor.caret_bounds()?.center().y;
-            Some(point(editor.painted_bounds()?.left() + px(250.), row))
+            Some(point(editor.painted_bounds()?.left() + px(226.), row))
         })?;
         at.ok_or_else(|| "the cell is painted".to_string())
     };
@@ -350,11 +373,26 @@ fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result
         .map_err(|e| e.to_string())?;
         d.settle()
     };
+    let text = |d: &mut Driver| {
+        d.change(|w, _, cx| {
+            let editor = &w.active_view().unwrap().read(cx).editor;
+            editor.read(cx).text().to_string()
+        })
+    };
+    let menu_shows = |d: &mut Driver| {
+        d.change(|w, _, cx| {
+            let editor = w.active_view().unwrap().read(cx).editor.read(cx);
+            match editor.table_menu_open() {
+                true => Ok(()),
+                false => Err("the handle opens no menu".to_string()),
+            }
+        })?
+    };
     let at = cell(d)?;
     hover(d, at)?;
     d.capture_with("table-handles", json!({}))?;
     restore(d)?;
-    // The row gutter is as wide as the margin left of the grid.
+    // The row handles are in the page's margin.
     let left = d.change(|w, _, cx| {
         let view = w.active_view().unwrap().read(cx);
         view.editor
@@ -362,7 +400,7 @@ fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result
             .painted_bounds()
             .expect("painted")
             .left()
-            + px(12.)
+            - px(12.)
     })?;
     let at = cell(d)?;
     hover(d, point(left, at.y - px(17.)))?;
@@ -371,6 +409,7 @@ fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result
     let at = cell(d)?;
     hover(d, point(left, at.y))?;
     press(d, point(left, at.y), MouseButton::Left)?;
+    menu_shows(d)?;
     d.capture_with("table-row-menu", json!({}))?;
     d.key("escape")?;
     restore(d)?;
@@ -378,8 +417,18 @@ fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result
     let above = point(at.x, at.y - px(104.));
     hover(d, above)?;
     press(d, above, MouseButton::Left)?;
+    menu_shows(d)?;
     d.capture_with("table-column-menu", json!({}))?;
     d.key("escape")?;
+    restore(d)?;
+    // The "+" before the first column is half in the margin: press there.
+    let before = text(d)?;
+    let edge = left + px(12.);
+    hover(d, point(edge, above.y))?;
+    press(d, point(edge - px(5.), above.y), MouseButton::Left)?;
+    if text(d)? == before {
+        return Err("the first column's + adds no column".into());
+    }
     restore(d)?;
     let at = cell(d)?;
     press(d, at, MouseButton::Right)?;
