@@ -296,13 +296,7 @@ impl Workspace {
                 }
             })),
         )
-        .child(
-            div()
-                .size(px(crate::ui::tokens::DOT))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(theme.sidebar_dot()),
-        )
+        .child(crate::ui::style::project_icon(theme).text_color(theme.sidebar_dot()))
         .child(
             div()
                 .flex_1()
@@ -925,7 +919,7 @@ impl Workspace {
         } else if !self.projects.moving.contains(document) {
             // The sidebar's chosen rows go together; a header ⋯ deletes its
             // own document only.
-            let chosen = if menu.under_button {
+            let chosen = if menu.under_button || menu.single {
                 vec![document.as_str().to_string()]
             } else {
                 self.tree.to_delete(document.as_str())

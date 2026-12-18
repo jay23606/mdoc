@@ -97,8 +97,30 @@ impl Workspace {
     ) -> Option<(home::Strip, Vec<DocumentSummary>)> {
         let vault = self.vault.vault()?;
         let documents = vault.documents();
-        let strip = home::strip(&documents, &vault.replies(), &self.live_proposals(cx));
+        let strip = home::strip(
+            &documents,
+            &vault.replies(),
+            &self.live_proposals(cx),
+            home::now(),
+        );
         Some((strip, documents))
+    }
+
+    /// Home's library as it stands; `None` while the Vault is closed.
+    pub(in crate::workspace) fn home_library_now(&self, cx: &App) -> Option<home::Library> {
+        let vault = self.vault.vault()?;
+        let live = self.live_proposals(cx);
+        Some(home::library(
+            &self.projects.summaries(),
+            &vault.documents(),
+            &vault.replies(),
+            |summary| {
+                home::needs_review(
+                    summary,
+                    home::proposals(summary, live.get(&summary.id).copied()),
+                )
+            },
+        ))
     }
 
     /// A file drag anywhere over the window while Home shows.
@@ -110,7 +132,14 @@ impl Workspace {
         if !self.showing_overview(cx) {
             return;
         }
-        let over = event.bounds.contains(&event.event.position);
+        // Over the sidebar a Project row takes the files, not Home (review 1).
+        let sidebar = if self.sidebar.visible() {
+            self.sidebar.width()
+        } else {
+            0.
+        };
+        let over = event.bounds.contains(&event.event.position)
+            && event.event.position.x >= gpui::px(sidebar);
         let count = over.then(|| {
             event
                 .drag(cx)
