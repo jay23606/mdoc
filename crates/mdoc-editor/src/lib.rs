@@ -2997,7 +2997,7 @@ impl EditorState {
             .border_1()
             .border_color(border)
             .shadow_md()
-            .text_size(px(12.))
+            .text_size(px(st.map_or(12., |s| (s.popover_text * 12. / 13.).round())))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .child(main)
@@ -4384,7 +4384,9 @@ impl Render for EditorState {
                                         .map(|s| s.mono.family.clone())
                                         .unwrap_or_else(|| "monospace".into()),
                                 )
-                                .text_size(px(12.))
+                                .text_size(px(
+                                    st.map_or(12., |s| (s.popover_text * 12. / 13.).round())
+                                ))
                                 .child("<>")
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -4472,7 +4474,7 @@ impl Render for EditorState {
                         .rounded(px(6.))
                         .shadow_md()
                         .text_color(menu_fg)
-                        .text_size(px(13.))
+                        .text_size(px(st.map_or(13., |s| s.popover_text)))
                         .flex()
                         .flex_col()
                         .py(px(4.))
@@ -4500,7 +4502,7 @@ impl Render for EditorState {
                                 // Clip rows + thumb to the rounded box.
                                 .overflow_hidden()
                                 .text_color(menu_fg)
-                                .text_size(px(13.))
+                                .text_size(px(st.map_or(13., |s| s.popover_text)))
                                 // A click anywhere outside the menu dismisses it.
                                 .on_mouse_down_out(cx.listener(
                                     |editor, _: &MouseDownEvent, _, cx| {
@@ -4801,7 +4803,7 @@ impl Render for EditorState {
                             .shadow_md()
                             .overflow_hidden()
                             .text_color(menu_fg)
-                            .text_size(px(13.))
+                            .text_size(px(st.map_or(13., |s| s.popover_text)))
                             .on_mouse_down_out(cx.listener(|editor, _: &MouseDownEvent, _, cx| {
                                 editor.table_menu = None;
                                 cx.notify();
@@ -4846,7 +4848,7 @@ impl Render for EditorState {
                             .shadow_md()
                             .overflow_hidden()
                             .text_color(menu_fg)
-                            .text_size(px(13.))
+                            .text_size(px(st.map_or(13., |s| s.popover_text)))
                             .py(px(4.))
                             .on_mouse_down_out(cx.listener(|editor, _: &MouseDownEvent, _, cx| {
                                 editor.image_menu = None;

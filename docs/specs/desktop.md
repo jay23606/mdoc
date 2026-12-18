@@ -50,9 +50,10 @@ renders show the screens. Terms are in
   window and the view.
 - Settings is a page (#1430); Esc and Back restore focus.
 - Detection sensitivity has three steps.
-- The hidden sidebar leaves no rail; its toggle and ‹ › stay put.
+- A hidden sidebar leaves no rail.
 - The Original's one bar holds page, zoom and find; the rest is in ⋯.
 - For AI's line leads with its state.
+- Interface text size scales the app's text, not the document's.
 
 ## Documents
 

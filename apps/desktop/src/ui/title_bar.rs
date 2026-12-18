@@ -103,6 +103,7 @@ fn caption_buttons(window: &Window, theme: Theme) -> Option<AnyElement> {
             .flex()
             .items_center()
             .justify_center()
+            // Caption glyphs are icons: fixed whatever the interface size.
             .text_size(px(crate::ui::tokens::TEXT_BODY))
             .text_color(p.header_muted)
             .hover(move |s| s.bg(p.placeholder_bg))

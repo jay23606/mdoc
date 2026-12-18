@@ -40,7 +40,7 @@ fn kind_word(summary: &DocumentSummary) -> &'static str {
 
 pub(super) fn section(label: &'static str) -> gpui::Div {
     div()
-        .text_size(px(crate::ui::tokens::TEXT_TITLE))
+        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_TITLE))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(label)
 }
@@ -48,7 +48,7 @@ pub(super) fn section(label: &'static str) -> gpui::Div {
 pub(super) fn empty_line(text: &'static str, p: gpui_pdf::PdfStyle) -> gpui::Div {
     div()
         .py_2()
-        .text_size(px(crate::ui::tokens::TEXT_SMALL))
+        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
         .text_color(p.header_muted)
         .child(text)
 }
@@ -137,7 +137,7 @@ impl Workspace {
                     v.h(px(style::CARD_MARGIN + style::HEADER_HEIGHT))
                         .pt(px(style::CARD_MARGIN))
                 })
-                .text_size(px(crate::ui::tokens::TEXT_BODY)),
+                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY)),
             self.window.title.armed.clone(),
         )
         .child(text::PROJECT)
@@ -349,7 +349,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_4()
-            .text_size(px(crate::ui::tokens::TEXT_BODY))
+            .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
             .child(heading)
             .child(
                 div()
@@ -408,7 +408,7 @@ impl Workspace {
                 // Its padding outside the column: the text starts on its edge.
                 .ml(px(-8.))
                 .truncate()
-                .text_size(px(crate::ui::tokens::TEXT_DISPLAY))
+                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_DISPLAY))
                 .on_click(cx.listener({
                     let id = id.clone();
                     move |this, _, window, cx| this.start_rename_project(id.clone(), window, cx)
@@ -455,7 +455,7 @@ impl Workspace {
                     .when(cfg!(test), |v| {
                         v.debug_selector(|| "project-page-counts".into())
                     })
-                    .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
                     .child(project_counts(documents, replies, names, project.created)),
             )
@@ -632,7 +632,7 @@ impl Workspace {
             .items_center()
             .gap_1p5()
             .flex_shrink_0()
-            .text_size(px(crate::ui::tokens::TEXT_SMALL));
+            .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL));
         let dot = div()
             .flex_shrink_0()
             .size(px(crate::ui::tokens::NOTICE_DOT))
@@ -717,7 +717,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                            .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                             .text_color(p.header_muted)
                             .child(kind_word(member.summary)),
                     )
@@ -735,7 +735,7 @@ impl Workspace {
             .child(
                 div()
                     .h(px(2. * CARD_TITLE_LINE))
-                    .text_size(px(crate::ui::tokens::TEXT_LEAD))
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_LEAD))
                     .line_height(px(CARD_TITLE_LINE))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(p.header_fg)
@@ -753,7 +753,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                            .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                             .text_color(p.header_muted)
                             .child(member.day.clone()),
                     ),
@@ -778,7 +778,7 @@ impl Workspace {
                 .w(px(width))
                 .flex_shrink_0()
                 .flex()
-                .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                 .text_color(p.header_muted)
                 .child(child)
         };
@@ -832,7 +832,7 @@ impl Workspace {
                                 .gap_1p5()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                                 .text_color(p.header_muted)
                                 .child(div().flex_shrink_0().child(kind_word(member.summary)))
                                 .child(dot())
@@ -851,7 +851,7 @@ impl Workspace {
                 v.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                         .text_color(p.header_muted)
                         .child(kind_word(member.summary)),
                 )
@@ -929,7 +929,9 @@ impl Workspace {
                             .child(
                                 div()
                                     .px_2()
-                                    .text_size(px(crate::ui::tokens::TEXT_CAPTION))
+                                    .text_size(crate::ui::tokens::text(
+                                        crate::ui::tokens::TEXT_CAPTION,
+                                    ))
                                     .text_color(p.header_muted)
                                     .truncate()
                                     .child(detail),
@@ -1028,7 +1030,7 @@ impl Workspace {
             .child(section(text::CATEGORIES_TO_DETECT))
             .child(
                 div()
-                    .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
                     .child(text::CATEGORIES_NOTE),
             )
@@ -1086,7 +1088,7 @@ impl Workspace {
             .child(section(text::ALWAYS_AND_NEVER))
             .child(
                 div()
-                    .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
                     .child(text::LISTS_NOTE),
             );
@@ -1117,7 +1119,7 @@ impl Workspace {
             lists = lists.child(
                 div()
                     .pt_2()
-                    .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
                     .child(if always {
                         text::ALWAYS_REPLACE
@@ -1128,7 +1130,7 @@ impl Workspace {
             if entries.is_empty() {
                 lists = lists.child(
                     div()
-                        .text_size(px(crate::ui::tokens::TEXT_SMALL))
+                        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                         .text_color(p.header_muted)
                         .child(if always {
                             text::NO_ALWAYS
@@ -1149,7 +1151,7 @@ impl Workspace {
                         .child(div().flex_1().min_w_0().truncate().child(wording.clone()))
                         .children(category.map(|label| {
                             div()
-                                .text_size(px(crate::ui::tokens::TEXT_CAPTION))
+                                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                                 .text_color(p.header_muted)
                                 .child(label)
                         }))
