@@ -205,6 +205,10 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
     on_view(d, |v, window, cx| v.edit_link(window, cx))?;
     d.capture_with("link-edit", json!({}))?;
     restore(d)?;
+    table(d, &restore)?;
+    restore(d)?;
+    small_window(d)?;
+    restore(d)?;
     // Focus: the sidebar steps aside, the text stays where it was.
     d.change(|w, window, cx| w.toggle_focus(window, cx))?;
     d.capture_with("focus-mode", json!({}))?;
@@ -300,4 +304,217 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
     d.resize(720., 480.)?;
     d.capture_with("focus-narrow", json!({"viewport": [720., 480.]}))?;
     d.resize(1100., 760.)
+}
+
+/// A table's controls: the handles over a cell, the "+" between two rows,
+/// a handle's menu and the right-click menu.
+fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result<()> {
+    use gpui::{MouseButton, Pixels, Point, point, px};
+    let cell = |d: &mut Driver| {
+        d.change(|w, window, cx| {
+            let view = w.active_view().unwrap().clone();
+            let editor = view.read(cx).editor.clone();
+            editor.update(cx, |e, cx| {
+                let at = e.text().find("£750").expect("the table");
+                e.reveal_offset(at, cx);
+                e.focus(window, cx);
+            });
+        })?;
+        d.settle()?;
+        let at = d.change(|w, _, cx| {
+            let view = w.active_view().unwrap().read(cx);
+            let editor = view.editor.read(cx);
+            let row = editor.caret_bounds()?.center().y;
+            Some(point(editor.painted_bounds()?.left() + px(250.), row))
+        })?;
+        at.ok_or_else(|| "the cell is painted".to_string())
+    };
+    let hover = |d: &mut Driver, at: Point<Pixels>| {
+        d.cx.update_window(d.window, |_, window, cx| window.simulate_mouse_move(at, cx))
+            .map_err(|e| e.to_string())?;
+        d.settle()
+    };
+    let press = |d: &mut Driver, at: Point<Pixels>, button| {
+        d.cx.update_window(d.window, |_, window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .map_err(|e| e.to_string())?;
+        d.settle()
+    };
+    let at = cell(d)?;
+    hover(d, at)?;
+    d.capture_with("table-handles", json!({}))?;
+    restore(d)?;
+    // The row gutter is as wide as the margin left of the grid.
+    let left = d.change(|w, _, cx| {
+        let view = w.active_view().unwrap().read(cx);
+        view.editor
+            .read(cx)
+            .painted_bounds()
+            .expect("painted")
+            .left()
+            + px(12.)
+    })?;
+    let at = cell(d)?;
+    hover(d, point(left, at.y - px(17.)))?;
+    d.capture_with("table-add-row", json!({}))?;
+    restore(d)?;
+    let at = cell(d)?;
+    hover(d, point(left, at.y))?;
+    press(d, point(left, at.y), MouseButton::Left)?;
+    d.capture_with("table-row-menu", json!({}))?;
+    d.key("escape")?;
+    restore(d)?;
+    let at = cell(d)?;
+    let above = point(at.x, at.y - px(104.));
+    hover(d, above)?;
+    press(d, above, MouseButton::Left)?;
+    d.capture_with("table-column-menu", json!({}))?;
+    d.key("escape")?;
+    restore(d)?;
+    let at = cell(d)?;
+    press(d, at, MouseButton::Right)?;
+    // Its Row submenu.
+    let row = point(at.x + px(30.), at.y - px(20.));
+    hover(d, row)?;
+    press(d, row, MouseButton::Left)?;
+    d.capture_with("table-context-menu", json!({}))?;
+    d.key("escape")
+}
+
+/// The panes in a small window: one at a time beside the text, the one
+/// opened last, and what is being read stays where it was.
+fn small_window(d: &mut Driver) -> Result<()> {
+    use gpui::{Pixels, px};
+    // Where `words` stand in the text being read, from the view's top.
+    let at = |d: &mut Driver, words: &str| {
+        let words = words.to_string();
+        d.change(move |w, _, cx| {
+            let view = w.active_view().unwrap().read(cx);
+            let (editor, scroll) = match view.compare.as_ref().filter(|_| view.comparing_texts()) {
+                Some(state) => state.for_ai_column(),
+                None => (&view.editor, &view.scroll),
+            };
+            let editor = editor.read(cx);
+            let offset = editor.text().find(&words).expect("the words");
+            editor.offset_screen_top(offset).expect("painted") - scroll.bounds().top()
+        })
+    };
+    let stays = |d: &mut Driver, words: &str, was: Pixels, step: &str| {
+        let now = at(d, words)?;
+        match (now - was).abs() < px(1.5) {
+            true => Ok(()),
+            false => Err(format!("{step} moved {words:?} from {was:?} to {now:?}")),
+        }
+    };
+    let view = |d: &mut Driver,
+                act: &dyn Fn(
+        &mut crate::document::DocumentView,
+        &mut gpui::Window,
+        &mut gpui::Context<crate::document::DocumentView>,
+    )| {
+        d.change(|w, window, cx| {
+            let view = w.active_view().unwrap();
+            view.update(cx, |v, cx| act(v, window, cx));
+        })?;
+        d.settle()
+    };
+    let sidebar = |d: &mut Driver| {
+        d.change(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::workspace::ToggleSidebar), cx)
+        })?;
+        d.settle()
+    };
+    d.change(|w, window, cx| window.focus(&w.window.focus, cx))?;
+    let (terms, top) = ("## Terms", px(40.));
+    let now = at(d, terms)?;
+    d.change(|w, _, cx| {
+        let scroll = w.active_view().unwrap().read(cx).scroll.clone();
+        let offset = scroll.offset();
+        scroll.set_offset(gpui::point(offset.x, offset.y - (now - top)));
+    })?;
+    d.settle()?;
+    stays(d, terms, top, "the scroll")?;
+    // A comparison that gives way to the text, and comes back.
+    d.resize(1400., 760.)?;
+    view(d, &|v, window, cx| {
+        v.show_pair(crate::document::comparing::Pair::ForAi, window, cx)
+    })?;
+    d.settle()?;
+    stays(d, terms, top, "Compare")?;
+    d.resize(900., 760.)?;
+    stays(d, terms, top, "a window too small to compare")?;
+    d.resize(1400., 760.)?;
+    stays(d, terms, top, "comparing again")?;
+    view(d, &|v, window, cx| v.leave_pair(window, cx))?;
+    d.settle()?;
+    d.resize(1100., 760.)?;
+    d.change(|w, window, cx| window.focus(&w.window.focus, cx))?;
+    stays(d, terms, top, "leaving Compare")?;
+    let names = |d: &mut Driver| view(d, &|v, window, cx| v.toggle_replacements_panel(window, cx));
+    names(d)?;
+    stays(d, terms, top, "Names")?;
+    d.resize(720., 480.)?;
+    stays(d, terms, top, "the small window")?;
+    sidebar(d)?;
+    stays(d, terms, top, "the sidebar")?;
+    // Its Names wait, and come back as the sidebar closes.
+    sidebar(d)?;
+    stays(d, terms, top, "Names again")?;
+    d.resize(1100., 760.)?;
+    stays(d, terms, top, "the wide window")?;
+    // The name under review holds its place as the panel closes on it.
+    let clause = "to her professional";
+    view(d, &|v, _, cx| {
+        let ids: Vec<u64> = (v.pii.review().applied().iter())
+            .map(|name| crate::review::APPLIED_ID | name.id)
+            .collect();
+        v.editor.update(cx, |editor, cx| {
+            let below = editor
+                .offset_screen_top(editor.text().find(clause).unwrap())
+                .unwrap();
+            let name = (ids.iter().copied())
+                .find(|id| (editor.annotation_bounds(*id)).is_some_and(|b| b.bottom() > below))
+                .expect("a name there");
+            editor.set_active_annotation(Some(name), cx);
+        })
+    })?;
+    let was = at(d, clause)?;
+    names(d)?;
+    stays(d, clause, was, "closing Names")?;
+    // So does the caret in the middle of a paragraph that wraps anew.
+    view(d, &|v, window, cx| {
+        v.editor.update(cx, |editor, cx| {
+            let at = editor.text().find(clause).expect("the clause");
+            editor.set_cursor(at, cx);
+            editor.focus(window, cx);
+        })
+    })?;
+    let was = at(d, clause)?;
+    d.resize(720., 760.)?;
+    stays(d, clause, was, "wrapping the caret's paragraph")?;
+    d.resize(720., 480.)?;
+    names(d)?;
+    // A capture walks the Tab order, which would indent the caret's item.
+    let off_the_text = |d: &mut Driver| d.change(|w, window, cx| window.focus(&w.window.focus, cx));
+    off_the_text(d)?;
+    d.capture_with(
+        "small-names",
+        json!({"viewport": [720., 480.], "sidebar_expanded": false}),
+    )?;
+    sidebar(d)?;
+    off_the_text(d)?;
+    d.capture_with("small-sidebar", json!({"viewport": [720., 480.]}))?;
+    sidebar(d)?;
+    d.resize(1100., 760.)?;
+    names(d)
 }

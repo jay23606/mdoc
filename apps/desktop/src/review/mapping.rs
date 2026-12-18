@@ -143,6 +143,10 @@ mod decision_tests;
 mod tests;
 /// Replacements panel and word-popup state. Every transition is a method here.
 pub(super) struct MappingUi {
+    /// Open, but waiting for the sidebar to close in a small window.
+    pub(super) aside: std::cell::Cell<bool>,
+    /// The width the user dragged the panel to, the window's own.
+    pub(super) width: std::cell::Cell<Option<f32>>,
     pub open: bool,
     projection: std::cell::RefCell<Option<Arc<panel::PanelProjection>>>,
     entries_cache: std::cell::RefCell<Option<panel::EntriesCache>>,
@@ -238,6 +242,7 @@ impl MappingUi {
     }
     pub(super) fn begin_review(&mut self) {
         self.open = true;
+        self.aside.set(false);
         self.clear_selection();
     }
     /// Show the overview without changing its selection.
@@ -455,6 +460,8 @@ impl MappingUi {
         };
         Self {
             open: false,
+            aside: Default::default(),
+            width: Default::default(),
             projection: Default::default(),
             entries_cache: Default::default(),
             scope: Scope::Entity,

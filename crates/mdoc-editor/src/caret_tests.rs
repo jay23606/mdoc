@@ -284,3 +284,67 @@ fn commands_keep_text_they_must_not_change(cx: &mut gpui::TestAppContext) {
     assert_eq!(run("some words", 0..10, false, &Tab), "some words");
     assert_eq!(run("- a\n- b", 2..7, false, &Indent), "    - a\n    - b");
 }
+
+/// A table's commands never break the table, its header or the block a new
+/// table goes under.
+#[gpui::test]
+fn table_commands_keep_what_is_around_them(cx: &mut gpui::TestAppContext) {
+    use table_menu::{EditTable, TableAction::*};
+    let (editor, cx) = mac_editor(cx, "", 0);
+    editor.update(cx, |e, cx| {
+        e.set_markdown_style(markdown_syntax::search_style(), cx)
+    });
+    let table = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+    let new = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |";
+    let run =
+        |source: &str, at: &str, action: &dyn gpui::Action, cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |e, cx| {
+                e.set_text(source, cx);
+                e.set_cursor(source.find(at).unwrap(), cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+            cx.run_until_parked();
+            text(&editor, cx)
+        };
+    for source in [table, "```\n1\n```", "1 words"] {
+        let after = format!("{source}\n\n{new}\n\n");
+        assert_eq!(run(source, "1", &InsertTable, cx), after);
+    }
+    for action in [DeleteRow, DeleteTable, DeleteColumn] {
+        assert_eq!(run("a 1", "1", &EditTable(action), cx), "a 1");
+    }
+    assert_eq!(run(table, "a", &EditTable(DeleteRow), cx), table);
+    let one = "| a |\n| --- |\n| 1 |";
+    assert_eq!(run(one, "1", &EditTable(DeleteColumn), cx), one);
+    assert_eq!(
+        run(table, "1", &EditTable(DeleteColumn), cx),
+        "| b |\n| --- |\n| 2 |"
+    );
+    // A shorter row keeps its cells.
+    let uneven = "| a | b |\n| --- | --- |\n| 1 |";
+    assert_eq!(
+        run(uneven, "b", &EditTable(DeleteColumn), cx),
+        "| a |\n| --- |\n| 1 |"
+    );
+    // An example in a code block is no table, and a new one goes under it.
+    let fenced = format!("```\n{table}\n```");
+    assert_eq!(run(&fenced, "1", &EditTable(DeleteRow), cx), fenced);
+    let after = format!("{fenced}\n\n{new}\n\n");
+    assert_eq!(run(&fenced, "1", &InsertTable, cx), after);
+    // Over two tables a command has no one table to act on.
+    let two = format!("{table}\n\nwords\n\n{table}");
+    editor.update(cx, |e, cx| {
+        e.set_text(two.clone(), cx);
+        e.set_selection(2..two.len() - 3, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.dispatch_action(Box::new(EditTable(DeleteTable)), cx));
+    assert_eq!(text(&editor, cx), two);
+    // One Undo brings back one row.
+    let rows = format!("{table}\n| 3 | 4 |\n| 5 | 6 |");
+    let one_less = run(&rows, "1", &EditTable(DeleteRow), cx);
+    cx.update(|window, cx| window.dispatch_action(Box::new(EditTable(DeleteRow)), cx));
+    cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+    assert_eq!(text(&editor, cx), one_less);
+}

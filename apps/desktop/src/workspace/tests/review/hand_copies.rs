@@ -267,21 +267,14 @@ fn a_stale_replace_and_copy_does_nothing(cx: &mut TestAppContext) {
     let (_tabs, cx, view) = replaced(cx, dir.path());
     let editor = main_editor(&view, cx);
     propose_boris(&view, cx);
-    let unchanged = |cx: &mut VisualTestContext| {
-        choose_menu_item(cx);
-        assert_eq!(
-            cx.read_from_clipboard().unwrap().text().as_deref(),
-            Some("before")
-        );
-        assert_eq!(cx.update(|_, cx| view.read(cx).pii.review().remaining()), 1);
-    };
-    // The selection grew to the whole text after the menu opened.
+    // The selection grew to the whole text after the menu opened: the menu
+    // and its item go.
     assert!(menu_item(&editor, "Boris Ivanov", cx).is_some());
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
     let all = editor.read_with(cx, |e, _| 0..e.text().len());
     editor.update(cx, |e, cx| e.set_selection(all, cx));
     draw(cx);
-    unchanged(cx);
+    assert!(cx.debug_bounds("menu-copy-action").is_none());
+    assert_eq!(cx.update(|_, cx| view.read(cx).pii.review().remaining()), 1);
     // The proposals changed under the open menu: it names one, two wait.
     assert_eq!(
         menu_item(&editor, "Boris Ivanov signed", cx).as_deref(),
@@ -371,4 +364,30 @@ fn a_wording_another_member_adds_marks_the_copy(cx: &mut TestAppContext) {
     let (text, marked) = copy(&other_editor, "Annushka paid", cx);
     assert_eq!(text, "Annushka paid");
     assert!(marked, "a name its Project knows now");
+}
+
+/// A column added, then another deleted, leaves the replaced names of the
+/// other cells replaced (review of #1936, finding 3).
+#[gpui::test]
+fn a_column_command_keeps_the_names_of_other_cells(cx: &mut TestAppContext) {
+    use mdoc_editor::{EditTable, TableAction};
+    let dir = tempfile::tempdir().unwrap();
+    let (tabs, cx) = boot_home(cx, Session::default());
+    let table = "| Who | Fee |\n| --- | --- |\n| Anna Petrova | 10 |\n| Boris Ivanov | 20 |";
+    let names = [("Anna Petrova", Person), ("Boris Ivanov", Person)];
+    open_applied(&tabs, cx, dir.path(), "fees.md", table, &names);
+    let view = active(&tabs, cx);
+    let editor = main_editor(&view, cx);
+    let focus = editor.read_with(cx, |e, cx| e.focus_handle(cx));
+    for action in [TableAction::InsertColumnRight, TableAction::DeleteColumn] {
+        let fee = find(&editor, "Fee", cx);
+        cx.update(|window, cx| window.focus(&focus, cx));
+        editor.update(cx, |e, cx| e.set_selection(fee.start..fee.start, cx));
+        draw(cx);
+        cx.update(|window, cx| window.dispatch_action(Box::new(EditTable(action)), cx));
+        cx.run_until_parked();
+        let left = cx.update(|_, cx| view.read(cx).pii.review().applied().len());
+        assert_eq!(left, 2, "after {action:?}");
+    }
+    assert!(!editor.read_with(cx, |e, _| e.text().contains("Fee")));
 }

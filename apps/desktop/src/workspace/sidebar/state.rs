@@ -15,7 +15,10 @@ pub(in crate::workspace) const MAX_WIDTH: f32 = 320.;
 pub(in crate::workspace) const DEFAULT_WIDTH: f32 = 240.;
 
 /// Below this window width the sidebar collapses by itself.
-pub(in crate::workspace) const NARROW_WINDOW: f32 = 900.;
+const NARROW_WINDOW: f32 = 900.;
+
+/// And where it and an open side panel would leave the text less than this.
+pub(crate) const MIN_TEXT: f32 = 420.;
 
 /// What the workspace view carries out for a sidebar transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,13 +29,31 @@ pub(in crate::workspace) enum SidebarEffect {
     EndSlide,
 }
 
+/// The front document's open side panel.
+pub(in crate::workspace) struct SidePanel {
+    /// Its width in a document view this wide, for the width dragged to.
+    pub(in crate::workspace) width: fn(f32, Option<f32>) -> f32,
+    /// It waits for the sidebar to close.
+    pub(in crate::workspace) aside: bool,
+}
+
+/// What [`Sidebar::settle`] found.
+pub(in crate::workspace) struct Settled {
+    /// The sidebar collapsed by itself.
+    pub(in crate::workspace) collapsed: bool,
+    /// The side panel gives way to the sidebar.
+    pub(in crate::workspace) panel_aside: bool,
+}
+
 #[derive(Default)]
 pub(in crate::workspace) struct Sidebar {
     visible: bool,
     /// The user's pick, saved with the session; none: expanded.
     choice: Option<bool>,
-    /// The window is narrower than `NARROW_WINDOW`.
+    /// There is no room for the sidebar beside the text and its panel.
     narrow: bool,
+    /// The document in front, whose side panel the sidebar shares room with.
+    front: Option<gpui::EntityId>,
     /// Focus: hidden until it ends, the user's pick kept.
     focus: bool,
     /// The document whose side panel Focus closed; ending Focus opens that
@@ -43,8 +64,13 @@ pub(in crate::workspace) struct Sidebar {
     held_open: bool,
     /// The expanded width, within `MIN_WIDTH..=MAX_WIDTH`.
     width: f32,
+    /// The most the sidebar may take of a small window.
+    most: Option<f32>,
     /// A drag of the edge: the width it started from, and whether it moved.
     resize: Option<(f32, bool)>,
+    /// The side panel's width once dragged, and the one a drag started from.
+    panel_width: Option<f32>,
+    panel_resize: Option<Option<f32>>,
     /// Bumped by explicit toggles so only they animate the sidebar width.
     generation: u64,
     /// When the current toggle's slide ends.
@@ -94,41 +120,88 @@ impl Sidebar {
         self.visible = visible;
         self.choice = choice;
     }
-    /// Each frame, for a window `window_width` wide: expanded unless the
-    /// user collapsed it, or the window is narrow and the user has not
-    /// expanded it since it narrowed. Collapsing or expanding by itself
-    /// does not slide and leaves the user's pick alone. Returns whether it
-    /// collapsed now.
-    pub(in crate::workspace) fn settle(&mut self, window_width: f32) -> bool {
-        self.narrow = window_width < NARROW_WINDOW;
-        if !self.narrow {
+    /// Each frame, for a window `window_width` wide and the document in
+    /// front with its open side panel's width: expanded unless the user
+    /// collapsed it, or there is no room and the user has not expanded it
+    /// since. Collapsing or expanding by itself does not slide and leaves
+    /// the user's pick alone. Returns whether it collapsed now.
+    pub(in crate::workspace) fn settle(
+        &mut self,
+        window_width: f32,
+        front: Option<gpui::EntityId>,
+        panel: Option<SidePanel>,
+    ) -> Settled {
+        let width = window_width - self.width;
+        let room = width
+            - panel
+                .as_ref()
+                .map_or(0., |panel| (panel.width)(width, self.panel_width));
+        self.narrow = window_width < NARROW_WINDOW || room < MIN_TEXT;
+        self.most = self.narrow.then_some(window_width - MIN_TEXT);
+        // Opened since the sidebar was, the panel takes its place; another
+        // document's, open already, waits.
+        let opened = panel.is_some_and(|panel| !panel.aside);
+        if !self.narrow || (opened && self.front == front) {
             self.held_open = false;
         }
-        let visible = match self.choice {
-            _ if self.focus => false,
-            Some(false) => false,
-            _ => !self.narrow || self.held_open,
+        self.front = front;
+        let visible = if self.focus {
+            false
+        } else if self.narrow {
+            self.held_open
+        } else {
+            self.choice != Some(false)
         };
         let collapsed = self.visible && !visible;
         self.visible = visible;
-        collapsed
+        Settled {
+            collapsed,
+            panel_aside: self.narrow && visible,
+        }
     }
-    /// Expand or collapse at `now`. Expanding in a
-    /// narrow window holds it open until the window widens.
+    /// Expand or collapse at `now`. Without room for it, this holds only
+    /// until there is: the saved pick stays.
     pub(in crate::workspace) fn toggle(&mut self, now: Instant) -> SidebarEffect {
         // Showing the sidebar ends Focus.
         self.focus = false;
         self.visible = !self.visible;
-        self.choice = Some(self.visible);
-        self.held_open = self.visible && self.narrow;
+        if self.narrow {
+            self.held_open = self.visible;
+        } else {
+            self.choice = Some(self.visible);
+        }
         self.generation += 1;
         // Only the sidebar layer animates; one repaint ends it.
         self.slide = Some(now + SLIDE);
         SidebarEffect::EndSlide
     }
-    /// The expanded width in points.
+    /// No room for the sidebar and the side panel at once.
+    pub(in crate::workspace) fn narrow(&self) -> bool {
+        self.narrow
+    }
+    /// The expanded width in points, within what a small window has.
     pub(in crate::workspace) fn width(&self) -> f32 {
-        self.width
+        let most = self.most.unwrap_or(MAX_WIDTH).max(MIN_WIDTH);
+        self.width.min(most)
+    }
+    /// The side panel's width, once dragged.
+    pub(in crate::workspace) fn panel_width(&self) -> Option<f32> {
+        self.panel_width
+    }
+    pub(in crate::workspace) fn restore_panel_width(&mut self, saved: Option<u16>) {
+        self.panel_width = saved.map(f32::from);
+    }
+    /// The panel's edge moved, for the width `width` as it can be drawn.
+    pub(in crate::workspace) fn resize_panel_to(&mut self, width: f32) {
+        self.panel_resize.get_or_insert(self.panel_width);
+        self.panel_width = Some(width.round());
+    }
+    /// That drag ended: the width to save, if it changed.
+    pub(in crate::workspace) fn end_panel_resize(&mut self) -> Option<u16> {
+        let start = self.panel_resize.take()?;
+        (self.panel_width != start)
+            .then_some(self.panel_width?)
+            .map(|width| width as u16)
     }
     /// The width saved in settings; none or out of range is clamped.
     pub(in crate::workspace) fn restore_width(&mut self, saved: Option<u16>) {

@@ -1,20 +1,45 @@
 //! The window's view: its render, with the content card beside the sidebar.
 use super::{
-    Back, Close, Forward, Import, PasteAiResponse, PseudonymizeClipboard, RestoreClipboard,
-    RetryDocument, SwitchDocument, SwitchDocumentBack, ToggleNotices, Workspace, activate_for_drop,
-    home, notices, palette, text, window_title,
+    Back, Close, Forward, Import, PasteAiResponse, PseudonymizeClipboard, RESIZE_GRIP,
+    RestoreClipboard, RetryDocument, SwitchDocument, SwitchDocumentBack, ToggleNotices, Workspace,
+    activate_for_drop, home, notices, palette, text, window_title,
 };
 use crate::review::PiiApplyAll;
 use crate::ui::MenuPanel;
 use crate::ui::{self, style};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
+impl Workspace {
+    /// The sidebar and the side panel fold where both would squeeze the
+    /// text; in a small window the one opened last shows. Returns whether
+    /// the sidebar folded now.
+    fn fold_panes(&mut self, window: &Window, cx: &Context<Self>) -> bool {
+        let view = self.active_view().filter(|_| !self.showing_overview(cx));
+        let view = view.as_ref().map(|view| (view.entity_id(), view.read(cx)));
+        let panel = view.as_ref().filter(|(_, view)| view.panel_wanted());
+        let settled = self.sidebar.settle(
+            window.viewport_size().width / px(1.),
+            view.as_ref().map(|(id, _)| *id),
+            panel.map(|(_, view)| crate::workspace::sidebar::state::SidePanel {
+                width: crate::document::DocumentView::panel_width_in,
+                aside: view.panel_aside(),
+            }),
+        );
+        if let Some((_, view)) = view {
+            view.set_panel_width(self.sidebar.panel_width());
+            if view.panel_wanted() {
+                view.set_panel_aside(settled.panel_aside);
+            }
+        }
+        settled.collapsed
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Collapsed by a narrowing window, the list's focus moves to the
         // title row's toggle, as a collapse by the toggle does.
-        if self.sidebar.settle(window.viewport_size().width / px(1.))
-            && self.focus_regions.sidebar().contains_focused(window, cx)
+        if self.fold_panes(window, cx) && self.focus_regions.sidebar().contains_focused(window, cx)
         {
             window.focus(&self.sidebar_controls.collapsed_toggle_focus, cx);
         }
@@ -29,6 +54,11 @@ impl Render for Workspace {
         // A finished edge drag saves the width it left.
         if !cx.has_active_drag() && self.sidebar.resizing() {
             self.end_sidebar_resize(cx);
+        }
+        if !cx.has_active_drag()
+            && let Some(width) = self.sidebar.end_panel_resize()
+        {
+            let _ = self.update_general(move |general| general.panel_width = Some(width), cx);
         }
         self.note_region_focus(window, cx);
         // A finished or abandoned OS drag leaves no insertion line.
@@ -315,13 +345,61 @@ impl Render for Workspace {
                         .child(self.card(home, window, cx)),
                 ),
             })
+            .children(self.panel_grip(window, cx))
             .children(self.notices_view(window, cx))
             .children(self.palette_view(cx))
             .children(self.shortcuts_view(window, cx))
     }
 }
 
+/// A drag of the side panel's edge.
+#[derive(Clone)]
+struct PanelResize;
+
+impl Render for PanelResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
 impl Workspace {
+    /// The side panel's edge, as the sidebar's: it drags the panel's width.
+    fn panel_grip(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let view = self
+            .active_view()
+            .filter(|_| !self.showing_overview(cx) && self.welcome.is_none())?;
+        let panel = view.read(cx).panel_bounds(window)?;
+        let sliding = self.sidebar.sliding(std::time::Instant::now());
+        (!sliding).then(move || {
+            div()
+                .id("panel-resize")
+                .absolute()
+                // Beside the text's scroll bar, not over it.
+                .left(panel.left() - px(1.))
+                .top(panel.top() + px(style::HEADER_HEIGHT))
+                .bottom_0()
+                .w(px(2. * RESIZE_GRIP))
+                .cursor_col_resize()
+                .on_drag(PanelResize, |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                })
+                .on_drag_move(cx.listener(
+                    move |this, event: &gpui::DragMoveEvent<PanelResize>, window, cx| {
+                        let Some(view) = this.active_view() else {
+                            return;
+                        };
+                        let width = (panel.right() - event.event.position.x) / px(1.);
+                        let view = view.read(cx).chrome_width(window);
+                        let width =
+                            crate::document::DocumentView::panel_width_in(view, Some(width));
+                        this.sidebar.resize_panel_to(width);
+                        cx.notify();
+                    },
+                ))
+        })
+    }
+
     /// Settings as a page: the title bar, then the Panel, which lists its
     /// categories itself while the sidebar is collapsed (#1430).
     fn settings_page_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

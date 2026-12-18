@@ -22,6 +22,7 @@ impl DocumentView {
     /// panel stays as it is.
     pub(crate) fn show_replacements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_original(window, cx);
+        self.set_panel_aside(false);
         if !self.replacements_open() && self.can_show_replacements() {
             self.toggle_replacements_panel(window, cx);
         }
@@ -31,8 +32,10 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Hidden behind the Original, an open panel only needs the text.
+        // Hidden behind the Original or the sidebar, an open panel only
+        // needs the text.
         let hidden = self.replacements_open() && !self.panel_drawn();
+        self.set_panel_aside(false);
         self.leave_original(window, cx);
         if hidden && self.panel_drawn() {
             return;
@@ -66,7 +69,8 @@ impl DocumentView {
         if self.replacements_open() == open {
             return;
         }
-        if self.reading_view() != crate::document::ReadingView::Original {
+        // Waiting for room, it goes on waiting when it opens again.
+        if self.reading_view() != crate::document::ReadingView::Original && !self.panel_aside() {
             self.toggle_replacements_panel(window, cx);
         } else if open {
             self.pii.mapping.open_panel(None);
@@ -79,6 +83,7 @@ impl DocumentView {
     /// none, and Pseudonymize still scans on its first click.
     pub(crate) fn open_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_original(window, cx);
+        self.set_panel_aside(false);
         if !self.pii.mapping.open {
             self.pii.mapping.open_panel(window.focused(cx));
         }
@@ -97,6 +102,7 @@ impl DocumentView {
     }
     pub(crate) fn close_replacements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pii.setup = false;
+        self.set_panel_aside(false);
         let previous = self.pii.mapping.close_panel();
         self.pii.dismiss_popup();
         self.editor
