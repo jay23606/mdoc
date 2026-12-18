@@ -8,13 +8,10 @@ mod chooser;
 mod compare;
 mod decisions;
 mod project_names;
-#[cfg(any(
-    test,
-    all(
-        debug_assertions,
-        feature = "headless-renders",
-        any(target_os = "macos", target_os = "windows")
-    )
+#[cfg(all(
+    debug_assertions,
+    feature = "headless-renders",
+    any(target_os = "macos", target_os = "windows")
 ))]
 pub(crate) use compare::CompareMode;
 pub(crate) use compare::CompareState;
@@ -68,8 +65,6 @@ actions!(
         PiiPreviousChoice,
         PiiOpenChoice,
         PiiClosePopup,
-        ExpandAllIdentities,
-        CollapseAllIdentities,
         PanelUp,
         PanelDown,
         PanelFirst,
@@ -84,8 +79,6 @@ actions!(
         PanelCollapse,
         PanelKeep,
         ApplyThis,
-        ApplySame,
-        ApplyAll,
         KeepThis,
         KeepSame,
         KeepAll,
@@ -473,8 +466,5 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", PiiNextChoice, Some("PiiChooser && !UiMenu")),
         KeyBinding::new("up", PiiPreviousChoice, Some("PiiChooser && !UiMenu")),
         KeyBinding::new("enter", PiiOpenChoice, Some("PiiChooser && !UiMenu")),
-        // In the popup's and panel's menus ↑ ↓ move between rows, like Tab.
-        KeyBinding::new("up", crate::ui::PreviousControl, Some("PiiMenu")),
-        KeyBinding::new("down", crate::ui::NextControl, Some("PiiMenu")),
     ]);
 }
