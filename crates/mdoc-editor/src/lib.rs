@@ -21,8 +21,8 @@
 //! - **W4** — block widgets: **W4a** inline images, **W4b** fenced code
 //!   blocks, **W4c** tables (Word-style editing); mermaid + `$$math$$`
 //!   rasters ride the same widget path.
-//! - **W6** — marker *hiding* with reveal-on-caret: the painted text drops
-//!   the syntax markers, and per-row offset maps translate display ↔ source.
+//! - **W6** — marker *hiding*: the painted text drops the syntax markers, the
+//!   caret's line too, and per-row offset maps translate display ↔ source.
 //!
 //! Usage: create an [`EditorState`] entity and render it; call [`bind_keys`]
 //! once at startup so the editing actions resolve while it's focused.
@@ -47,9 +47,11 @@ pub use mdoc_editor_core::search::{SearchIndex, SearchMatch, SearchOptions};
 pub use mdoc_editor_core::spell_exclusions::spell_exclusions;
 
 mod input;
+mod links;
+pub use links::Link;
 use mdoc_editor_core::history::{EditKind, History};
-use mdoc_editor_core::turn_into::TurnKind;
-use mdoc_editor_core::{Blocks, TAB_INDENT, text, turn_into, words};
+pub use mdoc_editor_core::turn_into::TurnKind;
+use mdoc_editor_core::{Blocks, TAB_INDENT, hidden, text, turn_into, words};
 use mdoc_history::SourceEdit;
 pub use mdoc_history::{EditorTransaction, HistoryPath};
 mod transactions;
@@ -106,6 +108,7 @@ actions!(
         SelectToLineEnd,
         DeleteToLineStart,
         DeleteToWordEnd,
+        Tab,
         Indent,
         Outdent,
         Bold,
@@ -113,9 +116,16 @@ actions!(
         Underline,
         Strike,
         Code,
+        ClearFormatting,
+        InsertDivider,
         Dismiss,
     ]
 );
+
+/// Turn the selected blocks into this kind, or back into text.
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = mdoc_editor, no_json)]
+pub struct TurnInto(pub TurnKind);
 
 /// Bind the editor's editing keys. Call once at startup. Bindings are scoped to
 /// the editor's key context, so they don't shadow the host's shortcuts.
@@ -142,7 +152,7 @@ pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new("shift-down", SelectDown, ctx),
         KeyBinding::new("enter", Newline, ctx),
         KeyBinding::new("shift-enter", LineBreak, ctx),
-        KeyBinding::new("tab", Indent, ctx),
+        KeyBinding::new("tab", Tab, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
         KeyBinding::new("cmd-a", SelectAll, ctx),
         KeyBinding::new("ctrl-a", SelectAll, ctx),
@@ -230,9 +240,7 @@ const LIST_ROW_GAP: f32 = 4.;
 const LIST_TEXT_GAP: f32 = 8.;
 /// Per-space width (px) of one nesting level's indent, matching the reader's
 /// `list_indent` sizing (`spaces × 4.5`). A level therefore advances by
-/// bullet + gap + this — noticeably wider than the raw source spaces, so the
-/// display shifts on reveal-on-caret (the quote inset already set that
-/// precedent, just smaller).
+/// bullet + gap + this.
 const LIST_LEVEL_PER_SPACE: f32 = 4.5;
 
 /// Caret thickness (px) — thin like a native text caret, so it doesn't blend into
@@ -536,6 +544,10 @@ pub enum EditorEvent {
     /// left-clicked — the host opens the `src`/url (http externally, files
     /// via its own resolution). A navigation hint; the text is untouched.
     OpenLink(SharedString),
+    /// A link's words were clicked: the host shows its address.
+    Link(Link),
+    /// The right-click menu's Link…: the host asks for an address.
+    EditLink,
     /// The caret / selection moved without a text change — so a host can update a
     /// caret-anchored affordance (e.g. the table-alignment toolbar). Also sent
     /// when a mouse selection drag ends.
@@ -593,13 +605,24 @@ type BlockImageFn = Box<dyn Fn(&str) -> Option<Arc<RenderImage>>>;
 /// clickable chip (left-click emits [`EditorEvent::OpenLink`]).
 type BlockChipFn = Box<dyn Fn(&str) -> Option<SharedString>>;
 
+/// See [`EditorState::typing_formats`].
+struct TypingFormats {
+    /// The caret and text they belong to; moving or editing drops them.
+    at: (usize, u64),
+    /// Each format's marks, and whether it was turned on.
+    formats: Vec<(String, String, bool)>,
+}
+
 pub struct EditorState {
     /// Shown for reading only: no user edit changes the text. The host can
     /// still replace it (`set_text`, `replace_ranges`).
     read_only: bool,
-    /// The caret's construct shows its Markdown markers (`#`, `**`, `1.`);
-    /// off, a document reads as formatted text everywhere.
-    reveal_markers: bool,
+    /// Formats turned on or off at a bare caret, for what is typed next.
+    typing_formats: Option<TypingFormats>,
+    /// The link under a press, for its release.
+    link_press: Option<Link>,
+    /// The pointer is over a link's words.
+    link_hover: bool,
     /// Clipboard metadata on every copy and cut (see
     /// [`Self::set_copy_metadata`]).
     copy_metadata: Option<String>,
@@ -892,7 +915,9 @@ impl EditorState {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             read_only: false,
-            reveal_markers: true,
+            typing_formats: None,
+            link_press: None,
+            link_hover: false,
             copy_metadata: None,
             copy_check: None,
             plain: false,
@@ -996,47 +1021,26 @@ impl EditorState {
         }
     }
 
-    /// Make this editor read-only (see the field).
-    /// Show (the default) or never show the caret construct's Markdown
-    /// markers. Hidden, the caret never rests in a line's hidden prefix.
-    pub fn set_reveal_markers(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        self.reveal_markers = reveal;
-        cx.notify();
+    /// Whether what is folded opens for the caret, and math shows its source:
+    /// only where the text can be edited.
+    pub(crate) fn opens_at_caret(&self, window: &Window) -> bool {
+        !self.read_only && self.focus_handle.is_focused(window)
     }
 
-    /// Whether the editor shapes as though the caret's construct reveals
-    /// its markers: focused, with markers shown.
-    pub(crate) fn reveals_at_caret(&self, window: &Window) -> bool {
-        // Read-only text is for reading: nothing to edit, nothing revealed.
-        self.reveal_markers && !self.read_only && self.focus_handle.is_focused(window)
-    }
-
-    /// With markers hidden for good, `offset` moved out of its line's
-    /// hidden prefix (`# `, `1. `, `- [ ] `, `> `) to the body's start.
-    fn snap_out_of_prefix(&self, offset: usize) -> usize {
-        if self.reveal_markers || self.markdown_style.is_none() || offset > self.content.len() {
+    /// `offset` where a caret can rest (see [`hidden::seat`]).
+    fn seat(&self, offset: usize, forward: bool) -> usize {
+        if self.plain || self.markdown_style.is_none() || offset > self.content.len() {
             return offset;
         }
-        let line_start = self.content[..offset].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = self.content[line_start..]
-            .find('\n')
-            .map_or(self.content.len(), |i| line_start + i);
-        let line = &self.content[line_start..line_end];
-        let prefix = markdown_syntax::task_prefix(line)
-            .map(|(l, ..)| l)
-            .or_else(|| markdown_syntax::list_prefix(line).map(|(l, ..)| l))
-            .or_else(|| markdown_syntax::blockquote_prefix(line))
-            .or_else(|| {
-                let level = markdown_syntax::heading_level(line)? as usize;
-                let rest = &line[level..];
-                Some(level + rest.len() - rest.trim_start_matches(' ').len())
-            });
-        match prefix {
-            Some(p) if offset - line_start < p => line_start + p,
-            _ => offset,
-        }
+        hidden::seat(&self.content, self.scan_data().blocks(), offset, forward)
     }
 
+    /// Whether the text is for reading only (see the field).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Make this editor read-only (see the field).
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.read_only = read_only;
         cx.notify();
@@ -1107,7 +1111,7 @@ impl EditorState {
         self.content_gen
     }
 
-    /// Selected UTF-8 source range, including source revealed by caret editing.
+    /// Selected UTF-8 source range, hidden marks included.
     pub fn selection(&self) -> Range<usize> {
         self.selected_range.clone()
     }
@@ -1237,9 +1241,25 @@ impl EditorState {
             .collect()
     }
 
-    /// `range` of the text as it is drawn: each name in its drawn wording.
-    /// A name cut by the range is drawn whole (the caret can't split one).
+    /// `range` of the Markdown, each name in its drawn wording. A name cut by
+    /// the range is drawn whole (the caret can't split one).
     pub fn display_text(&self, range: Range<usize>) -> String {
+        self.with_names(range, Vec::new())
+    }
+
+    /// `range` as it reads on screen: names in their drawn wording, no
+    /// Markdown marks and no link's address.
+    pub fn visible_text(&self, range: Range<usize>) -> String {
+        let range = self.widen_to_names(range);
+        let cuts = if self.plain || self.markdown_style.is_none() {
+            Vec::new()
+        } else {
+            hidden::unseen(&self.content, self.scan_data().blocks(), range.clone())
+        };
+        self.with_names(range, cuts)
+    }
+
+    fn with_names(&self, range: Range<usize>, cuts: hidden::Edits) -> String {
         let range = self.widen_to_names(range);
         let mut out = String::with_capacity(range.len());
         let mut at = range.start;
@@ -1250,8 +1270,13 @@ impl EditorState {
             let row = self.content[..offset].matches('\n').count();
             tables.iter().any(|t| t.lines.contains(&row))
         };
-        for (r, text) in self.display_substitutions() {
-            if r.end <= range.start || r.start >= range.end || in_table(r.start) {
+        let names = (self.display_substitutions().into_iter())
+            .filter(|(r, _)| r.end > range.start && r.start < range.end && !in_table(r.start));
+        let cuts = cuts.into_iter().map(|(r, text)| (r, text.into()));
+        let mut shown: Vec<(Range<usize>, SharedString)> = names.chain(cuts).collect();
+        shown.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
+        for (r, text) in shown {
+            if r.start < at {
                 continue;
             }
             out.push_str(&self.content[at..r.start]);
@@ -1378,6 +1403,14 @@ impl EditorState {
             .flatten();
         let bounds = painted.or_else(|| self.bounds_for_offset(offset))?;
         Some(Bounds::new(bounds.origin - origin, bounds.size))
+    }
+
+    /// Where `offset` was last painted, from the editor's own top-left (see
+    /// [`Self::local_annotation_bounds`]).
+    pub fn local_offset_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        let origin = self.last_bounds?.origin;
+        let bounds = self.bounds_for_offset(offset)?;
+        (!self.layout_is_stale()).then(|| Bounds::new(bounds.origin - origin, bounds.size))
     }
 
     /// The base text line height of the last paint.
@@ -1745,7 +1778,7 @@ impl EditorState {
 
     // --- Cursor movement -----------------------------------------------------
 
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+    fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             // Collapse to the selection's VISUALLY left edge, which on an RTL
             // row is its logical end.
@@ -1764,11 +1797,21 @@ impl EditorState {
             self.move_to(off, cx);
             return;
         }
-        let off = self.horizontal_step(false);
-        self.move_to(off, cx);
+        self.step(false, window, cx);
     }
 
-    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+    /// One step left or right; a step forward that nothing lets through opens
+    /// a line at the document's end.
+    fn step(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.cursor_offset();
+        let forward = right != self.caret_row_is_rtl();
+        self.move_to(self.horizontal_step(right), cx);
+        if forward && self.cursor_offset() == before {
+            self.open_line_below(window, cx);
+        }
+    }
+
+    fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             let to = if self.caret_row_is_rtl() {
                 self.selected_range.start
@@ -1785,8 +1828,7 @@ impl EditorState {
             self.move_to(off, cx);
             return;
         }
-        let off = self.horizontal_step(true);
-        self.move_to(off, cx);
+        self.step(true, window, cx);
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
@@ -1797,18 +1839,48 @@ impl EditorState {
         self.caret_vertical(1, window, cx);
     }
 
+    /// A code block, divider or table that ends the document gets a line
+    /// below it, the caret there: ↓ or → past it, or a click under it.
+    /// Whether it did.
+    fn open_line_below(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let end = self.content.len();
+        let (last, _) = self.row_col(end);
+        let scan = self.scan_data();
+        if self.read_only
+            || self.plain
+            || !(hidden::is_unseated(&self.content, scan.blocks(), last)
+                || scan.blocks().row_in_table(last))
+            || (self.row_col(self.cursor_offset()).0 + 1..last)
+                .any(|row| !hidden::is_unseated(&self.content, scan.blocks(), row))
+        {
+            return false;
+        }
+        self.edit(end..end, "\n\n", 2, window, cx);
+        true
+    }
+
     /// Up/Down. In a table, first through the caret cell's own visual rows
     /// (wrapped text, `<br>` lines), then cell-to-cell keeping the column; at
     /// the table's edge `table_move_vertical` returns `None` and a normal move
     /// exits the table.
     fn caret_vertical(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.cursor_offset();
         let step = self.vertical_step(dir, window);
+        let offset = self.seat(step.offset, dir > 0);
+        if dir > 0
+            && (offset == before
+                || (offset != step.offset && self.row_col(offset).0 <= self.row_col(before).0))
+            && self.open_line_below(window, cx)
+        {
+            return;
+        }
         if step.goal.is_none() && !step.keeps_goal {
-            self.move_to(step.offset, cx);
+            self.move_to(offset, cx);
             return;
         }
         // Set the caret directly (not via `move_to`) to keep the goal column.
-        self.selected_range = step.offset..step.offset;
+        let offset = self.settled(offset);
+        self.selected_range = offset..offset;
         self.finish_vertical_step(&step);
         self.history.set_last_edit(EditKind::Other);
         cx.emit(EditorEvent::SelectionChanged);
@@ -1894,41 +1966,15 @@ impl EditorState {
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, cx);
-        self.select_to(self.content.len(), cx);
+        self.selected_range = 0..self.content.len();
+        cx.emit(EditorEvent::SelectionChanged);
+        cx.notify();
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        let (row, col) = self.row_col(self.cursor_offset());
+        let (row, _) = self.row_col(self.cursor_offset());
         let starts = self.line_starts();
-        // Smart Home on a gutter line (list/task/quote): the marker is hidden
-        // behind a painted bullet, so land on the first content character —
-        // the raw line start would reveal the marker and let typing break it.
-        // A second Home (at or inside the prefix) goes to the true start.
-        let plen = self.hidden_prefix_len(row);
-        let target = if plen > 0 && col > plen {
-            starts[row] + plen
-        } else {
-            starts[row]
-        };
-        self.move_to(target, cx);
-    }
-
-    /// The hidden marker prefix length of logical `row` — list/task/quote
-    /// lines draw their marker as a painted gutter and hide the source chars.
-    /// 0 when the line has no gutter or markdown styling is off.
-    fn hidden_prefix_len(&self, row: usize) -> usize {
-        if self.markdown_style.is_none() {
-            return 0;
-        }
-        let Some(&start) = self.line_starts().get(row) else {
-            return 0;
-        };
-        let line = &self.content[start..self.line_end(row)];
-        markdown_syntax::task_prefix(line)
-            .map(|(l, ..)| l)
-            .or_else(|| markdown_syntax::list_prefix(line).map(|(l, ..)| l))
-            .or_else(|| markdown_syntax::blockquote_prefix(line))
-            .unwrap_or(0)
+        self.move_to(starts[row] + self.hidden_prefix(row), cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
@@ -1992,8 +2038,7 @@ impl EditorState {
     }
 
     /// ⌘← target: the caret's visual row start. On a first row with a hidden
-    /// list, task or quote marker it lands after the marker, then at the true
-    /// start, like Home. In a table, the cell's start; on a bidi row, its
+    /// list, task or quote marker it lands after the marker, like Home. In a table, the cell's start; on a bidi row, its
     /// visual left edge.
     fn visual_line_start(&self) -> usize {
         if let Some(cell) = self.caret_table_cell() {
@@ -2001,26 +2046,13 @@ impl EditorState {
         }
         let (row, col) = self.row_col(self.cursor_offset());
         let start = self.line_starts()[row];
-        let plen = self.hidden_prefix_len(row);
         if let Some((left, _)) = self.bidi_row_edges(row, col) {
-            // At the body's start after a hidden marker: the second press
-            // goes to the true start, like Home.
-            // Compared as drawn: hidden formatting after the marker takes
-            // no columns.
-            let body = self.display_col(row, plen);
-            if plen > 0
-                && self.display_col(row, left - start) == body
-                && self.display_col(row, col) <= body
-            {
-                return start;
-            }
             return left;
         }
         let (vstart, _) =
             self.visual_row_span(row, self.display_col(row, col), self.caret_upstream());
         if vstart == 0 {
-            // The first row; display column 0 can sit after a hidden marker.
-            return start + if plen > 0 && col > plen { plen } else { 0 };
+            return start + self.hidden_prefix(row);
         }
         start + self.source_col(row, vstart)
     }
@@ -2230,7 +2262,7 @@ impl EditorState {
         // clipboard; neither it nor the language tag places the caret.
         if let Some((on_copy, fence_row)) = self.code_chip_at(event.position) {
             if on_copy && let Some((_, body)) = self.code_block_at(fence_row) {
-                self.write_clipboard(body, cx);
+                self.copy_seen(body, cx);
             }
             return;
         }
@@ -2261,7 +2293,7 @@ impl EditorState {
             let key = self.content[start..end].trim().to_string();
             if !self.folded_headings.remove(&key) {
                 // Folding with the caret inside the section would no-op
-                // (reveal-on-caret keeps it open) — seat the caret at the
+                // (a caret inside keeps it open) — seat the caret at the
                 // heading's end first.
                 let single = std::collections::HashSet::from([key.clone()]);
                 let crow = self.row_col(self.cursor_offset()).0;
@@ -2282,23 +2314,19 @@ impl EditorState {
             cx.emit(EditorEvent::OpenLink(src));
             return;
         }
-        // Left-click a link opens its url — consistent with chips above. Only a plain single click: a
-        // double-click still selects the word, shift still extends the
-        // selection, and the caret goes anywhere else as usual (to edit a
-        // link's own text, click beside it and arrow in — reveal-on-caret).
+        // ⌘- or Ctrl-click opens a link, as a plain click does where the text
+        // is only for reading; otherwise a click places the caret and, on
+        // release, its address shows.
+        self.link_press = None;
         if event.click_count == 1
             && !event.modifiers.shift
-            && !event.modifiers.control
-            && self.markdown_style.is_some()
+            && let Some(link) = self.link_hit(event.position, window)
         {
-            let offset = self.index_for_mouse_position(event.position);
-            let (row, _) = self.row_col(offset);
-            let start = self.line_starts()[row];
-            let line = &self.content[start..self.line_end(row)];
-            if let Some(url) = markdown_syntax::link_at(line, offset - start) {
-                cx.emit(EditorEvent::OpenLink(url.into()));
+            if self.read_only || event.modifiers.secondary(cx) {
+                cx.emit(EditorEvent::OpenLink(link.url.into()));
                 return;
             }
+            self.link_press = Some(link);
         }
         // A press on a table's hover "+" strip adds a row (below) or column (right).
         // The insert APIs are caret-driven, so seat the caret in the table to target
@@ -2431,6 +2459,14 @@ impl EditorState {
                     self.select_to(offset, cx);
                 } else {
                     self.move_to(offset, cx);
+                    let last = self.line_tops.len().saturating_sub(1);
+                    let end = (self.last_bounds.zip(self.line_tops.last()))
+                        .map(|(bounds, top)| bounds.origin.y + *top + self.line_h(last));
+                    if end.is_some_and(|end| event.position.y > end)
+                        && self.open_line_below(window, cx)
+                    {
+                        return;
+                    }
                 }
                 self.set_upstream(upstream);
                 self.start_drag_autoscroll(window, cx);
@@ -2471,6 +2507,13 @@ impl EditorState {
             cx.emit(EditorEvent::SelectionChanged);
             cx.notify();
         }
+        if let Some(link) = self
+            .link_press
+            .take()
+            .filter(|_| self.selected_range.is_empty())
+        {
+            cx.emit(EditorEvent::Link(link));
+        }
     }
 
     fn on_mouse_move(
@@ -2495,6 +2538,12 @@ impl EditorState {
         if annotation != self.annotation_hover {
             self.annotation_hover = annotation;
             cx.emit(EditorEvent::HoverAnnotation(annotation));
+            cx.notify();
+        }
+
+        let on_link = !self.is_selecting && self.link_hit(event.position, window).is_some();
+        if on_link != self.link_hover {
+            self.link_hover = on_link;
             cx.notify();
         }
 
@@ -2635,8 +2684,7 @@ impl EditorState {
         self.remap_diagnostics(&range, new_line.len());
         // The line just grew/shrank by `delta` — shift a caret at/after its old
         // end with the text (the drop path parks it on the line below), else its
-        // stale offset lands inside the new `{width=N}` tail and reveal-on-caret
-        // swaps the freshly resized image for raw source. An offset inside the
+        // stale offset lands inside the new `{width=N}` tail. An offset inside the
         // line clamps to the new line end.
         let remap = |o: usize| {
             if o >= end {
@@ -2658,12 +2706,7 @@ impl EditorState {
         self.markdown_style.as_ref()?;
         let start = *self.line_starts().get(row)?;
         let end = self.line_end(row);
-        let (src, ..) = markdown_syntax::image_row(&self.content[start..end])?;
-        if let Some(chip) = &self.block_chip
-            && chip(src).is_some()
-        {
-            return None; // a chip's line edits as text (reveal-on-caret)
-        }
+        markdown_syntax::image_row(&self.content[start..end])?;
         Some(start..(end + 1).min(self.content.len()))
     }
 
@@ -2708,8 +2751,8 @@ impl EditorState {
             cx.notify();
             return;
         }
-        // Right-click a file chip places the caret to edit its source (the line
-        // then reveals raw `![](src)`), instead of opening the spell menu.
+        // Right-click a file chip places the caret beside it: the spell menu
+        // has nothing to say there.
         if self.chip_at(event.position).is_some() {
             self.menu = None;
             self.focus(window, cx);
@@ -2741,6 +2784,10 @@ impl EditorState {
                 self.table_menu = Some(event.position);
             }
             cx.notify();
+            return;
+        }
+        // With nothing selected, a read-only text has nothing to offer.
+        if self.read_only && self.selected_range.is_empty() {
             return;
         }
         let offset = self.index_for_mouse_position(event.position);
@@ -3076,7 +3123,10 @@ impl EditorState {
     /// into" menu action: one undoable edit; fenced kinds (code,
     /// math) and quote runs convert as whole blocks, and when every block is
     /// `kind` already they all turn back into text.
-    fn turn_into(&mut self, kind: TurnKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn turn_into(&mut self, kind: TurnKind, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(result) = turn_into::turn_selection(
             &self.content,
             self.scan_data().blocks(),
@@ -3090,11 +3140,14 @@ impl EditorState {
         let Some(edit) = result.joined(&self.content) else {
             return;
         };
-        self.selected_range = edit.range;
-        self.selection_reversed = false;
-        self.replace_text_in_range(None, &edit.text, window, cx);
+        let exact = hidden::Replacement {
+            range: edit.range,
+            caret: edit.text.len(),
+            text: edit.text,
+        };
+        self.replace_exact(exact, cx);
         // Fenced kinds seat the caret on the body's first line, not after
-        // the closing fence (reveal-on-caret); a selection stays selected.
+        // the closing fence; a selection stays selected.
         let len = self.content.len();
         self.selected_range = result.selection.start.min(len)..result.selection.end.min(len);
     }
@@ -3270,9 +3323,17 @@ impl EditorState {
 
     // --- Selection helpers ---------------------------------------------------
 
+    /// `offset` on the side of hidden closing marks where typing goes on.
+    fn settled(&self, offset: usize) -> usize {
+        if self.plain || self.markdown_style.is_none() || offset > self.content.len() {
+            return offset;
+        }
+        hidden::settled(&self.content, self.scan_data().blocks(), offset)
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.settled(self.seat(offset, offset > self.cursor_offset()));
         let offset = self.snap_out_of_name(offset, offset > self.cursor_offset());
-        let offset = self.snap_out_of_prefix(offset);
         self.selected_range = offset..offset;
         self.upstream_caret = None;
         self.cell_goal = None;
@@ -3332,6 +3393,7 @@ impl EditorState {
         } else {
             self.selected_range.start
         };
+        let offset = self.seat(offset, offset > self.cursor_offset());
         let offset = self.snap_out_of_name(offset, offset >= anchor);
         self.upstream_caret = None;
         self.cell_goal = None;
@@ -3763,8 +3825,20 @@ impl EditorState {
         self.select_to(self.visible_end(), cx);
     }
 
+    /// The link whose painted words are at `position`.
+    fn link_hit(&self, position: Point<Pixels>, window: &mut Window) -> Option<Link> {
+        let offset = self.caret_hit(position, window).0;
+        let link = self.link_at(offset)?;
+        // Past its end is the line's blank part or the next word.
+        let at_end = || {
+            self.bounds_for_offset(offset)
+                .is_some_and(|caret| position.x < caret.left() && position.y >= caret.top())
+        };
+        (offset < link.range.end || at_end()).then_some(link)
+    }
+
     /// The `src` of a file chip on the row at window `position`, if that row is a
-    /// chip (from the last paint) — left-click opens it, right-click edits.
+    /// chip (from the last paint) — a click opens it.
     fn chip_at(&self, position: Point<Pixels>) -> Option<SharedString> {
         if self.wrapped.is_empty() || self.chip_rows.iter().all(Option::is_none) {
             return None;
@@ -3913,8 +3987,8 @@ impl EditorState {
                 break;
             }
         }
-        // An inline-image row: clicking it puts the caret at the line start (the
-        // line then shows its source — "raw on caret"), not a text column.
+        // An inline-image row: clicking it puts the caret at the line start, not
+        // at a text column.
         if self.widget_rows.get(row).copied().unwrap_or(false) {
             return (self.line_starts()[row], false);
         }
@@ -3999,22 +4073,6 @@ impl EditorState {
             off = self.next_boundary(off);
         }
     }
-
-    /// Cditor-style deletion planning around hidden formatting markers: the
-    /// range a backspace (`back`) / forward delete should remove at `off`.
-    /// Skips the invisible marker bytes to the adjacent VISIBLE character —
-    /// and when removing it would empty its construct, the now-empty marker
-    /// pair goes too (deleting bold's last char deletes the bold). `None` =
-    /// no hidden markers involved (the plain grapheme deletion applies).
-    fn fmt_delete_range(&self, off: usize, back: bool) -> Option<Range<usize>> {
-        self.markdown_style.as_ref()?;
-        mdoc_editor_core::delete::fmt_delete_range(
-            &self.content,
-            self.scan_data().blocks(),
-            off,
-            back,
-        )
-    }
 }
 
 /// Wrap a keyboard action so the caret it moves is kept in view.
@@ -4042,8 +4100,19 @@ impl Render for EditorState {
             .relative()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.link_hover {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .on_action(cx.listener(revealing(Self::backspace)))
+            .on_action(cx.listener(Self::clear_formatting))
+            .on_action(cx.listener(Self::insert_divider))
+            .on_action(cx.listener(|editor, kind: &TurnInto, _, cx| {
+                if !editor.read_only {
+                    editor.turn_into(kind.0, cx);
+                }
+            }))
             .on_action(cx.listener(revealing(Self::delete)))
             .on_action(cx.listener(revealing(Self::left)))
             .on_action(cx.listener(revealing(Self::right)))
@@ -4081,6 +4150,7 @@ impl Render for EditorState {
             .on_action(cx.listener(revealing(Self::underline)))
             .on_action(cx.listener(revealing(Self::strike)))
             .on_action(cx.listener(revealing(Self::code)))
+            .on_action(cx.listener(revealing(Self::tab)))
             .on_action(cx.listener(revealing(Self::indent)))
             .on_action(cx.listener(revealing(Self::outdent)))
             .on_action(cx.listener(revealing(Self::paste)))
@@ -4233,7 +4303,7 @@ impl Render for EditorState {
                 let mut clipboard = div().flex().flex_col().py(px(4.));
                 if has_sel {
                     clipboard = clipboard
-                        .child(
+                        .children((!self.read_only).then(|| {
                             clip_item("menu-cut", SharedString::new_static("Cut")).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|editor, _: &MouseDownEvent, window, cx| {
@@ -4241,8 +4311,8 @@ impl Render for EditorState {
                                     editor.menu = None;
                                     editor.cut(&Cut, window, cx);
                                 }),
-                            ),
-                        )
+                            )
+                        }))
                         .child(
                             clip_item("menu-copy", SharedString::new_static("Copy")).on_mouse_down(
                                 MouseButton::Left,
@@ -4276,25 +4346,20 @@ impl Render for EditorState {
                                     }),
                                 )
                         }))
-                        // Plain-only: the raw markdown with no host flavors —
-                        // for pasting literal source into rich surfaces
-                        // (email, chat) where Copy's HTML flavor would win.
+                        // Copy takes what shows; this, the marks and addresses.
                         .child(
-                            clip_item(
-                                "menu-copy-md",
-                                SharedString::new_static("Copy as plain text"),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|editor, _: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    editor.menu = None;
-                                    editor.copy_plain(window, cx);
-                                }),
-                            ),
+                            clip_item("menu-copy-md", SharedString::new_static("Copy as Markdown"))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|editor, _: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        editor.menu = None;
+                                        editor.copy_markdown(window, cx);
+                                    }),
+                                ),
                         );
                 }
-                let clipboard = clipboard.child(
+                let clipboard = clipboard.children((!self.read_only).then(|| {
                     clip_item("menu-paste", SharedString::new_static("Paste")).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|editor, _: &MouseDownEvent, window, cx| {
@@ -4302,15 +4367,27 @@ impl Render for EditorState {
                             editor.menu = None;
                             editor.paste(&Paste, window, cx);
                         }),
-                    ),
-                );
+                    )
+                }));
+                let can_link = self.selected_link().is_some() || (has_sel && self.can_link());
+                let clipboard = clipboard.children((can_link && !self.read_only).then(|| {
+                    clip_item("menu-link", SharedString::new_static("Link…")).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|editor, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            editor.menu = None;
+                            cx.emit(EditorEvent::EditLink);
+                            cx.notify();
+                        }),
+                    )
+                }));
 
                 let host_item = self.selection_action_item(menu_fg, hover, cx);
 
                 // Inline-format bar (Cditor-style): with a selection, a strip of
                 // B / I / S / <> buttons across the menu's top — each toggles its
                 // markdown wrap on the selection and closes the menu.
-                let fmt_btn = |id: &'static str| {
+                let fmt_btn = |id: &'static str, on: bool| {
                     div()
                         .id(id)
                         .w(px(28.))
@@ -4319,9 +4396,11 @@ impl Render for EditorState {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .bg(if on { hover } else { gpui::transparent_black() })
                         .hover(move |s| s.bg(hover))
                 };
-                let format_bar = has_sel.then(|| {
+                let edits = !self.read_only;
+                let format_bar = (edits && has_sel).then(|| {
                     div()
                         .flex()
                         .flex_row()
@@ -4330,7 +4409,7 @@ impl Render for EditorState {
                         .px(px(6.))
                         .py(px(4.))
                         .child(
-                            fmt_btn("menu-fmt-bold")
+                            fmt_btn("menu-fmt-bold", self.is_on(&Bold))
                                 .font_weight(FontWeight::BOLD)
                                 .child("B")
                                 .on_mouse_down(
@@ -4343,7 +4422,7 @@ impl Render for EditorState {
                                 ),
                         )
                         .child(
-                            fmt_btn("menu-fmt-italic")
+                            fmt_btn("menu-fmt-italic", self.is_on(&Italic))
                                 .italic()
                                 .child("I")
                                 .on_mouse_down(
@@ -4356,7 +4435,7 @@ impl Render for EditorState {
                                 ),
                         )
                         .child(
-                            fmt_btn("menu-fmt-underline")
+                            fmt_btn("menu-fmt-underline", self.is_on(&Underline))
                                 .underline()
                                 .child("U")
                                 .on_mouse_down(
@@ -4369,7 +4448,7 @@ impl Render for EditorState {
                                 ),
                         )
                         .child(
-                            fmt_btn("menu-fmt-strike")
+                            fmt_btn("menu-fmt-strike", self.is_on(&Strike))
                                 .line_through()
                                 .child("S")
                                 .on_mouse_down(
@@ -4382,7 +4461,7 @@ impl Render for EditorState {
                                 ),
                         )
                         .child(
-                            fmt_btn("menu-fmt-code")
+                            fmt_btn("menu-fmt-code", self.is_on(&Code))
                                 .font_family(
                                     self.markdown_style
                                         .as_ref()
@@ -4454,10 +4533,10 @@ impl Render for EditorState {
                                 .child(k.label())
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |editor, _: &MouseDownEvent, window, cx| {
+                                    cx.listener(move |editor, _: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
                                         editor.menu = None;
-                                        editor.turn_into(k, window, cx);
+                                        editor.turn_into(k, cx);
                                     }),
                                 )
                         })
@@ -4524,7 +4603,9 @@ impl Render for EditorState {
                                         .map(|_| div().h(px(1.)).bg(menu_border)),
                                 )
                                 .children(format_bar)
-                                .children(has_sel.then(|| div().h(px(1.)).bg(menu_border)))
+                                .children(
+                                    (edits && has_sel).then(|| div().h(px(1.)).bg(menu_border)),
+                                )
                                 .children((count > 0).then(|| {
                                     // The scroll viewport: shows ~6 rows, the rest scroll.
                                     div()
@@ -4558,8 +4639,12 @@ impl Render for EditorState {
                                 )
                                 .children(has_actions.then(|| div().h(px(1.)).bg(menu_border)))
                                 .child(clipboard)
-                                .child(div().h(px(1.)).bg(menu_border))
-                                .child(div().flex().flex_col().py(px(4.)).child(turn_row))
+                                .children(edits.then(|| div().h(px(1.)).bg(menu_border)))
+                                .children(
+                                    edits.then(|| {
+                                        div().flex().flex_col().py(px(4.)).child(turn_row)
+                                    }),
+                                )
                                 .children(thumb),
                         ),
                     ),
@@ -4952,8 +5037,7 @@ struct InlineImage {
 }
 
 /// A line rendered as a block widget instead of its source text: a standalone
-/// image, or a clickable file chip (e.g. a PDF — left-click opens it, right-click
-/// edits). Shown only while the caret is off the line ("raw on caret").
+/// image, or a clickable file chip (e.g. a PDF — left-click opens it).
 #[derive(Clone)]
 enum Block {
     Image(BlockImg),
@@ -5017,8 +5101,7 @@ struct CodeBg {
 
 /// A table row rendered as a grid (W4c): its cells, per-column alignment, the
 /// content-fit per-column widths (shared across the table), header/separator/
-/// last-row flags, and the border color. Built only when the caret is outside
-/// the table — the caret's table shows source instead ("raw on caret").
+/// last-row flags, and the border color.
 #[derive(Clone)]
 struct TableRow {
     cells: Vec<SharedString>,
@@ -5107,11 +5190,8 @@ enum LineMark {
         color: Hsla,
     },
     /// Thematic break (`---`): a full-width muted divider painted in place of the
-    /// source; the line has no body text (reveal-on-caret shows the raw `---`).
+    /// source; the line has no body text.
     Rule(Hsla),
-    /// A heading whose `#` marks the caret reveals: they hang in the margin
-    /// (`text_inset` is negative, their width) so the title stays put.
-    Marks { text_inset: Pixels },
 }
 
 impl LineMark {
@@ -5122,8 +5202,7 @@ impl LineMark {
             LineMark::Alert { text_inset, .. } => text_inset,
             LineMark::List { text_inset, .. }
             | LineMark::Check { text_inset, .. }
-            | LineMark::Hang { text_inset, .. }
-            | LineMark::Marks { text_inset } => text_inset,
+            | LineMark::Hang { text_inset, .. } => text_inset,
             LineMark::Rule(_) => px(0.),
         }
     }
@@ -5606,7 +5685,6 @@ impl ScanData {
 struct ShapeMemo {
     wrap_width: Option<Pixels>,
     caret_row: Option<usize>,
-    selection: (usize, usize),
     font_size: Pixels,
     shaped: ShapedDoc,
 }

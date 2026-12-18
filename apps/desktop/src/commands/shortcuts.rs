@@ -655,7 +655,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     row(
         Editor,
         text::INDENT,
-        &[on!(Editor, EDITOR, &["tab"], mdoc_editor::Indent)],
+        &[on!(Editor, EDITOR, &["tab"], mdoc_editor::Tab)],
     ),
     row(
         Editor,
@@ -1409,6 +1409,16 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Some("DictionarySearch"),
             &["enter"],
             crate::settings::dictionary::AddDictionaryWord
+        )],
+    ),
+    row(
+        Popup,
+        text::SAVE_THE_LINK,
+        &[on!(
+            Ui,
+            Some("LinkAddress"),
+            &["enter"],
+            crate::document::SaveLink
         )],
     ),
     row(

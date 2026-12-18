@@ -16,13 +16,23 @@ use unicode_segmentation::UnicodeSegmentation;
 use mdoc_editor_core::history::{EditKind, Snapshot};
 use mdoc_editor_core::paste::{PasteTarget, normalize_paste};
 use mdoc_editor_core::tables as table_rules;
-use mdoc_editor_core::{delete, enter, format, text};
+use mdoc_editor_core::{delete, enter, format, hidden, text};
 
 use super::{
-    Backspace, Bold, Code, Copy, Cut, Delete, EditorEvent, EditorState, Indent, Italic, LineBreak,
-    Newline, Outdent, Paste, Redo, ShowCharacterPalette, Strike, TAB_INDENT, Underline, Undo,
-    caret_line_pos, caret_off_marker_line, line_pos, markdown_syntax,
+    Backspace, Bold, ClearFormatting, Code, Copy, Cut, Delete, EditorEvent, EditorState, Indent,
+    InsertDivider, Italic, LineBreak, Newline, Outdent, Paste, Redo, ShowCharacterPalette, Strike,
+    TAB_INDENT, Tab, TurnKind, Underline, Undo, caret_line_pos, caret_off_marker_line, line_pos,
+    markdown_syntax,
 };
+
+/// The last copy made here: what it put on the clipboard, and the Markdown a
+/// paste of it in an editor brings back.
+struct CopiedMarkdown {
+    seen: String,
+    markdown: String,
+}
+
+impl gpui::Global for CopiedMarkdown {}
 
 impl EditorState {
     /// A host metadata change shares Undo/Redo with text without changing source,
@@ -88,7 +98,7 @@ impl EditorState {
         let mut end = 0;
         for (range, _) in edits {
             if range.start < end
-                || range.start >= range.end
+                || range.start > range.end
                 || range.end > self.content.len()
                 || !self.content.is_char_boundary(range.start)
                 || !self.content.is_char_boundary(range.end)
@@ -184,7 +194,7 @@ impl EditorState {
         // math:… -->`): the first focus would reveal it raw mid-interaction.
         // This is the ONE passive parking path — every other caret write is a
         // deliberate placement (which SHOULD reveal markers for editing).
-        let caret = caret_off_marker_line(&self.content, 0);
+        let caret = self.seat(caret_off_marker_line(&self.content, 0), true);
         self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -220,12 +230,15 @@ impl EditorState {
     // --- Editing -------------------------------------------------------------
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.selected_range.is_empty() {
             // Word-style image deletion: with the caret on an image row — or at
             // the start of the line just below one — remove the whole picture
             // (line + newline) as one edit, never stepping into its hidden
             // markdown character by character.
-            let off = self.cursor_offset();
+            let off = self.seen_edge(true);
             let (row, col) = self.row_col(off);
             if let Some(range) = self.image_row_range(row).or_else(|| {
                 (col == 0 && row > 0)
@@ -255,6 +268,9 @@ impl EditorState {
                 }
                 return;
             }
+            if col <= self.hidden_prefix(row) && self.delete_divider(row, true, cx) {
+                return;
+            }
             // At a paragraph's start, one ⌫ undoes Enter's paragraph break
             // instead of leaving two soft-joined lines.
             let body =
@@ -265,28 +281,82 @@ impl EditorState {
                 self.delete_break(range, caret, cx);
                 return;
             }
-            // Cditor-style around hidden formatting markers: delete the
-            // previous VISIBLE character (never a marker byte), and take an
-            // emptied construct's marker pair with it.
-            if let Some(range) = self.fmt_delete_range(off, true) {
-                // Past hidden markers ("**PERSON_1**|"), a name still goes
-                // as one.
-                if self.select_name_in(&range, cx) {
-                    return;
-                }
-                self.replace_range(range, "", cx);
-                self.emit_changed(cx);
-                return;
-            }
-            let prev = self.previous_boundary(off);
-            if off == prev {
-                return;
-            }
-            self.select_to(prev, cx);
-            self.replace_text_in_range(None, "", window, cx);
+            self.delete_seen(off, true, window, cx);
             return;
         }
         self.replace_text_in_range(None, "", window, cx);
+    }
+
+    /// The caret, at its line's start (`back`) or end where only hidden marks
+    /// part them.
+    fn seen_edge(&self, back: bool) -> usize {
+        let off = self.cursor_offset();
+        if self.plain || self.markdown_style.is_none() {
+            return off;
+        }
+        hidden::seen_edge(&self.content, self.scan_data().blocks(), off, back)
+    }
+
+    /// Delete what is seen before (`back`) or after `off`: never a hidden
+    /// mark by itself, and never part of a name.
+    fn delete_seen(&mut self, off: usize, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let scan = self.scan_data();
+        let range = match hidden::delete_at(&self.content, scan.blocks(), off, back) {
+            Some(hidden::Deletion::Range(range)) => range,
+            Some(hidden::Deletion::Caret(at)) => return self.move_to(at, cx),
+            Some(hidden::Deletion::Unmark) => return self.unmark(window, cx),
+            None if back => self.previous_boundary(off)..off,
+            None => off..self.next_boundary(off),
+        };
+        if range.is_empty() || self.select_name_in(&range, cx) {
+            return;
+        }
+        self.selected_range = range;
+        self.selection_reversed = false;
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
+    /// Delete the divider above (`back`) or below `row`, if one is there.
+    fn delete_divider(&mut self, row: usize, back: bool, cx: &mut Context<Self>) -> bool {
+        let scan = self.scan_data();
+        let Some(range) = hidden::divider_beside(&self.content, scan.blocks(), row, back) else {
+            return false;
+        };
+        let col = self.cursor_offset() - self.line_starts()[row];
+        let caret = if back { col } else { 0 };
+        let edit = hidden::Replacement {
+            range,
+            text: String::new(),
+            caret,
+        };
+        self.replace_exact(edit, cx);
+        true
+    }
+
+    /// ⌫ at the start of a block's text: a nested item moves out one level,
+    /// anything else becomes plain text.
+    fn unmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let off = self.cursor_offset();
+        let (row, col) = self.row_col(off);
+        let line = &self.content[off - col..self.line_end(row)];
+        if markdown_syntax::list_prefix(line).is_some_and(|(_, indent, ..)| indent > 0) {
+            self.outdent(&Outdent, window, cx);
+            return;
+        }
+        let in_code = self.scan_data().blocks().in_fence(row);
+        if !in_code && let Some(edit) = hidden::unquote(&self.content, row) {
+            self.replace_exact(edit, cx);
+            return;
+        }
+        // The caret stays before the text it was before.
+        let rest = self.line_end(row) - off;
+        self.turn_into(TurnKind::Text, cx);
+        let row = if in_code {
+            row - 1
+        } else {
+            self.row_col(self.cursor_offset()).0
+        };
+        self.move_to(self.line_end(row).saturating_sub(rest), cx);
     }
 
     /// A name that a one-character deletion of `range` would cut: selected
@@ -303,10 +373,13 @@ impl EditorState {
     }
 
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.selected_range.is_empty() {
             // Word-style, mirroring `backspace`: the caret on an image row — or
             // at the end of the line just above one — removes the whole picture.
-            let off = self.cursor_offset();
+            let off = self.seen_edge(false);
             let (row, _) = self.row_col(off);
             if let Some(range) = self.image_row_range(row).or_else(|| {
                 (off == self.line_end(row))
@@ -334,28 +407,22 @@ impl EditorState {
                 }
                 return;
             }
+            if off == self.line_end(row) && self.delete_divider(row, false, cx) {
+                return;
+            }
             // At a paragraph's end, ⌦ joins the next paragraph (see backspace).
             if off == self.line_end(row)
-                && let Some((range, caret)) = self.break_delete_range(row, true)
+                && let Some((mut range, caret)) = self.break_delete_range(row, true)
             {
+                // The next block joins this one without its mark.
+                let (next, col) = self.row_col(range.end);
+                if col == 0 && range.start > 0 && !self.content[..range.start].ends_with('\n') {
+                    range.end += self.hidden_prefix(next);
+                }
                 self.delete_break(range, caret, cx);
                 return;
             }
-            // Cditor-style around hidden formatting markers (see backspace).
-            if let Some(range) = self.fmt_delete_range(off, false) {
-                if self.select_name_in(&range, cx) {
-                    return;
-                }
-                self.replace_range(range, "", cx);
-                self.emit_changed(cx);
-                return;
-            }
-            let next = self.next_boundary(off);
-            if off == next {
-                return;
-            }
-            self.select_to(next, cx);
-            self.replace_text_in_range(None, "", window, cx);
+            self.delete_seen(off, false, window, cx);
             return;
         }
         self.replace_text_in_range(None, "", window, cx);
@@ -423,6 +490,23 @@ impl EditorState {
             self.replace_text_in_range(None, "\n\n", window, cx);
             return;
         }
+        // Enter before a heading's text moves the heading down.
+        let off = self.cursor_offset();
+        let (row, col) = self.row_col(off);
+        let line = &self.content[off - col..self.line_end(row)];
+        if col > 0
+            && col < line.len()
+            && markdown_syntax::heading_level(line).is_some()
+            && col == self.hidden_prefix(row)
+        {
+            let edit = hidden::Replacement {
+                range: off - col..off - col,
+                text: "\n\n".into(),
+                caret: 2 + col,
+            };
+            self.replace_exact(edit, cx);
+            return;
+        }
         let (range, text, caret) = self.enter_edit();
         self.edit(range, &text, caret, window, cx);
     }
@@ -435,7 +519,7 @@ impl EditorState {
 
     /// Replace `range` with `text` as one undo step, leaving the caret
     /// `caret` bytes into the inserted text.
-    fn edit(
+    pub(super) fn edit(
         &mut self,
         range: Range<usize>,
         text: &str,
@@ -446,12 +530,11 @@ impl EditorState {
         if self.read_only {
             return;
         }
-        let start = range.start;
         self.selected_range = range;
         self.selection_reversed = false;
         self.replace_text_in_range(None, text, window, cx);
         if caret != text.len() {
-            self.move_to(start + caret, cx);
+            self.move_to(self.cursor_offset() - (text.len() - caret), cx);
         }
     }
 
@@ -519,7 +602,7 @@ impl EditorState {
     }
 
     /// Toggle an open/close marker pair (`<u>`/`</u>`, or a symmetric `**`)
-    /// around the selection. No-op on an empty selection. Unwraps when the
+    /// around the selection, or for what is typed next at a bare caret. Unwraps when the
     /// selection is already wrapped (markers just inside or just outside it),
     /// otherwise wraps — keeping the same text selected so presses toggle.
     /// Whitespace at either end stays outside new markers: CommonMark does not
@@ -527,6 +610,10 @@ impl EditorState {
     /// (`<u> delta </u>`) or once the whitespace is trimmed (`**delta** `).
     fn toggle_wrap_pair(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
         if self.read_only {
+            return;
+        }
+        if self.selected_range.is_empty() {
+            self.format_caret(open, close, cx);
             return;
         }
         let Some((range, new, new_sel)) =
@@ -542,6 +629,115 @@ impl EditorState {
         self.remap_diagnostics(&range, new.len());
         self.emit_changed(cx);
         cx.notify();
+    }
+
+    /// A format shortcut at a bare caret changes what is typed next; the
+    /// caret stays where it is seen.
+    fn format_caret(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        if self.plain || self.markdown_style.is_none() {
+            return;
+        }
+        let off = self.cursor_offset();
+        let at = (off, self.content_gen);
+        let mut formats = (self.typing_formats.take())
+            .filter(|next| next.at == at)
+            .map_or_else(Vec::new, |next| next.formats);
+        if let Some(i) = formats.iter().position(|(o, ..)| o == open) {
+            formats.remove(i);
+        } else {
+            let scan = self.scan_data();
+            match hidden::format_at(&self.content, scan.blocks(), off, open) {
+                Some(hidden::CaretFormat::Step(to)) => self.selected_range = to..to,
+                Some(hidden::CaretFormat::Start) => {
+                    formats.push((open.into(), close.into(), true));
+                }
+                Some(hidden::CaretFormat::Stop) => {
+                    formats.push((open.into(), close.into(), false));
+                }
+                None => {}
+            }
+        }
+        if !formats.is_empty() {
+            let at = (self.cursor_offset(), self.content_gen);
+            self.typing_formats = Some(super::TypingFormats { at, formats });
+        }
+        cx.notify();
+    }
+
+    /// `new` for `range` as the edit that keeps every hidden mark whole, with
+    /// the formats chosen for what is typed next.
+    fn seen_edit(&mut self, range: Range<usize>, new: &str) -> hidden::Replacement {
+        let as_is = || hidden::Replacement {
+            range: range.clone(),
+            text: new.to_string(),
+            caret: new.len(),
+        };
+        let next = self.typing_formats.take();
+        if self.plain || self.markdown_style.is_none() {
+            return as_is();
+        }
+        let scan = self.scan_data();
+        if range.is_empty() && !new.is_empty() && !new.contains('\n') {
+            // The third backtick opens a code block, the caret in it.
+            let (row, col) = self.row_col(range.start);
+            let line = &self.content[range.start - col..self.line_end(row)];
+            if col == 2 && !scan.blocks().in_fence(row) {
+                let typed = match (line, new) {
+                    ("``", "`") => Some(("`\n\n```", 2)),
+                    // The third dash draws a divider, the caret below it.
+                    ("--", "-") => Some(("-\n\n", 3)),
+                    _ => None,
+                };
+                if let Some((text, caret)) = typed {
+                    return hidden::Replacement {
+                        range,
+                        text: text.into(),
+                        caret,
+                    };
+                }
+            }
+            if let Some(next) = next.filter(|next| next.at == (range.start, self.content_gen)) {
+                // A space can't start a format: it waits for the next character.
+                if new.trim().is_empty() {
+                    let at = (range.start + new.len(), self.content_gen + 1);
+                    self.typing_formats = Some(super::TypingFormats { at, ..next });
+                    return as_is();
+                }
+                return hidden::type_formatted(&self.content, range.start, new, &next.formats);
+            }
+        }
+        hidden::replace(&self.content, scan.blocks(), range, new)
+    }
+
+    /// One recorded edit, exactly as given: for commands that write whole
+    /// Markdown themselves.
+    pub(super) fn replace_exact(&mut self, edit: hidden::Replacement, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let range = self.widen_to_names(edit.range);
+        let (new_text, caret) = (edit.text.as_str(), range.start + edit.caret);
+        self.record_edit(&range, new_text);
+        self.content =
+            self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.goal_x = None;
+        // Keep unaffected diagnostics valid across the edit (shift those after
+        // it, drop those it overlapped); the host recomputes the edited region.
+        self.remap_diagnostics(&range, new_text.len());
+        self.reveal_caret = true;
+        self.emit_changed(cx);
+        cx.notify();
+    }
+
+    /// Row `row`'s hidden prefix, where the caret never rests.
+    pub(super) fn hidden_prefix(&self, row: usize) -> usize {
+        if self.plain || self.markdown_style.is_none() {
+            return 0;
+        }
+        hidden::prefix_len(&self.content, self.scan_data().blocks(), row)
     }
 
     pub(super) fn bold(&mut self, _: &Bold, _: &mut Window, cx: &mut Context<Self>) {
@@ -560,68 +756,146 @@ impl EditorState {
         self.toggle_wrap("~~", cx);
     }
 
+    /// Take every format off the selection, or off the formatted words at the
+    /// caret; links stay.
+    pub(super) fn clear_formatting(
+        &mut self,
+        _: &ClearFormatting,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || self.plain || self.markdown_style.is_none() {
+            return;
+        }
+        self.typing_formats = None;
+        let blocks = self.scan_data();
+        let cleared = hidden::clear(&self.content, blocks.blocks(), self.selected_range.clone());
+        if let Some((edits, selection)) = cleared
+            && self.replace_ranges(self.content_gen, &edits, cx)
+        {
+            self.selected_range = selection;
+            self.selection_reversed = false;
+            cx.notify();
+        }
+    }
+
+    /// A divider under the caret's block.
+    pub(super) fn insert_divider(
+        &mut self,
+        _: &InsertDivider,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || self.plain {
+            return;
+        }
+        let row = self.row_col(self.selected_range.end).0;
+        let edit = hidden::divider_after(&self.content, self.scan_data().blocks(), row);
+        self.replace_exact(edit, cx);
+    }
+
+    /// Whether the selection, or what is typed at the caret, already has what
+    /// `action` gives: a format, or a block kind.
+    pub fn is_on(&self, action: &dyn gpui::Action) -> bool {
+        if self.plain || self.markdown_style.is_none() {
+            return false;
+        }
+        let action = action.as_any();
+        let scan = self.scan_data();
+        if let Some(kind) = action.downcast_ref::<super::TurnInto>() {
+            let row = self.row_col(self.selected_range.start).0;
+            return mdoc_editor_core::turn_into::block_kind_at(&self.content, scan.blocks(), row)
+                == kind.0;
+        }
+        let open = if action.is::<Bold>() {
+            "**"
+        } else if action.is::<Italic>() {
+            "*"
+        } else if action.is::<Underline>() {
+            "<u>"
+        } else if action.is::<Strike>() {
+            "~~"
+        } else if action.is::<Code>() {
+            "`"
+        } else {
+            return false;
+        };
+        // What a shortcut chose for what is typed next.
+        let next = (self.typing_formats.as_ref())
+            .filter(|next| next.at == (self.cursor_offset(), self.content_gen))
+            .and_then(|next| next.formats.iter().find(|(o, ..)| o == open));
+        next.map_or_else(
+            || hidden::is_formatted(&self.content, scan.blocks(), &self.selected_range, open),
+            |(_, _, on)| *on,
+        )
+    }
+
     pub(super) fn underline(&mut self, _: &Underline, _: &mut Window, cx: &mut Context<Self>) {
         // Markdown has no underline — the `<u>` tag, which both views honor.
         self.toggle_wrap_pair("<u>", "</u>", cx);
     }
 
-    /// Tab: on a list/quote item, indent the whole item one level (`tab_indent`
-    /// spaces at the line start, caret shifts with it); elsewhere insert that many
-    /// spaces at the caret (replacing any selection).
-    pub(super) fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
-        // In a table, Tab moves to the next cell rather than indenting.
+    /// Tab: the next cell in a table, one level in for the selected items, or
+    /// spaces at a caret in other text.
+    pub(super) fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.caret_in_table() {
-            if let Some(offset) = self.table_cell_nav(true) {
+            if !self.read_only
+                && let Some(offset) = self.table_cell_nav(true)
+            {
                 self.move_to(offset, cx);
             }
-            return;
+        } else if !self.shift_rows(false, cx) && self.selected_range.is_empty() {
+            self.replace_text_in_range(None, &" ".repeat(TAB_INDENT), window, cx);
         }
-        let (range, new_text, caret) =
-            match format::indent(&self.content, self.cursor_offset(), TAB_INDENT) {
-                format::IndentEdit::Spaces(spaces) => {
-                    self.replace_text_in_range(None, &spaces, window, cx);
-                    return;
-                }
-                format::IndentEdit::Item { range, text, caret } => (range, text, caret),
-            };
-        self.record_edit(&range, &new_text);
-        self.content.replace_range(range.clone(), &new_text);
-        self.selected_range = caret..caret;
-        self.selection_reversed = false;
-        self.goal_x = None;
-        self.remap_diagnostics(&range, new_text.len());
-        self.emit_changed(cx);
-        cx.notify();
     }
 
-    /// Shift+Tab: outdent the caret's line — remove up to `tab_indent` leading
-    /// spaces (or one leading tab) from the line start. No-op if there's none.
+    /// The selected list items and quotes one level in; other text stays.
+    pub(super) fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
+        self.shift_rows(false, cx);
+    }
+
+    /// ⇧Tab: the previous cell in a table, or the selected lines one level out.
     pub(super) fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
-        // In a table, Shift+Tab moves to the previous cell rather than outdenting.
         if self.caret_in_table() {
-            if let Some(offset) = self.table_cell_nav(false) {
+            if !self.read_only
+                && let Some(offset) = self.table_cell_nav(false)
+            {
                 self.move_to(offset, cx);
             }
-            return;
+        } else {
+            self.shift_rows(true, cx);
         }
-        let Some((range, caret)) = format::outdent(&self.content, self.cursor_offset(), TAB_INDENT)
-        else {
-            return;
-        };
-        self.record_edit(&range, "");
-        self.content.replace_range(range.clone(), "");
-        self.selected_range = caret..caret;
-        self.selection_reversed = false;
-        self.goal_x = None;
-        self.remap_diagnostics(&range, 0);
-        self.emit_changed(cx);
-        cx.notify();
+    }
+
+    /// Move the selected rows one level out, or in where they are items or
+    /// quotes. Whether any moved.
+    fn shift_rows(&mut self, out: bool, cx: &mut Context<Self>) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let scan = self.scan_data();
+        let blocks = scan.blocks();
+        let first = self.row_col(self.selected_range.start).0;
+        let (mut last, col) = self.row_col(self.selected_range.end);
+        // A selection up to a line's start leaves that line alone.
+        last -= usize::from(last > first && col == 0);
+        let starts = self.line_starts();
+        let edits: hidden::Edits = (first..=last)
+            .filter(|row| !blocks.row_in_table(*row) && (first == last || !blocks.in_fence(*row)))
+            .filter_map(|row| {
+                let start = starts[row];
+                if out {
+                    let (range, _) = format::outdent(&self.content, start, TAB_INDENT)?;
+                    return Some((range, String::new()));
+                }
+                match format::indent(&self.content, start, TAB_INDENT) {
+                    _ if blocks.in_fence(row) => None,
+                    format::IndentEdit::Item { range, text, .. } => Some((range, text)),
+                    format::IndentEdit::Spaces(_) => None,
+                }
+            })
+            .collect();
+        self.replace_ranges(self.content_gen, &edits, cx)
     }
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -636,7 +910,13 @@ impl EditorState {
                 .any(|e| matches!(e, gpui::ClipboardEntry::ExternalPaths(_)))
         });
         match item.and_then(|i| i.text()).filter(|_| !has_files) {
-            Some(text) => self.insert_pasted(text, window, cx),
+            Some(text) if self.paste_link(&text, cx) => {}
+            Some(text) => {
+                let copied = cx.try_global::<CopiedMarkdown>();
+                let copied = copied.filter(|copied| copied.seen == text && !self.plain);
+                let text = copied.map_or(text, |copied| copied.markdown.clone());
+                self.insert_pasted(text, window, cx)
+            }
             None => cx.propagate(),
         }
     }
@@ -656,33 +936,36 @@ impl EditorState {
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            // Ordered items show the numbers written, so the
-            // source copies as the screen reads.
-            self.write_clipboard(self.copy_range(), cx);
+            self.copy_seen(self.copy_range(), cx);
         }
     }
 
-    /// Copy the selection as the raw markdown ONLY — no host clipboard
-    /// flavors — for pasting literal source into rich surfaces (the context
-    /// menu's "Copy as plain text"). Same selection rules and copy metadata as
-    /// `copy`.
-    pub(crate) fn copy_plain(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Copy what `range` shows. Its formats stay in this app, for a paste here:
+    /// a link's address is nothing the reader saw go.
+    pub(super) fn copy_seen(&self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let seen = self.visible_text(range.clone());
+        let markdown = self.display_text(range.clone());
+        self.write_clipboard(range, seen.clone(), cx);
+        cx.set_global(CopiedMarkdown { seen, markdown });
+    }
+
+    /// Copy the selection's Markdown, marks and addresses included (the
+    /// context menu's "Copy as Markdown").
+    pub(crate) fn copy_markdown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            self.write_clipboard(self.copy_range(), cx);
+            let range = self.copy_range();
+            let text = self.display_text(range.clone());
+            self.write_clipboard(range, text, cx);
         }
     }
 
-    /// Write `range` of the text as a Copy/Cut payload, plain text with the
-    /// host's copy metadata: its copy check's for that range, when it set
-    /// one, or the fixed metadata.
-    pub(super) fn write_clipboard(&self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+    /// Write `text`, what `range` copies as, with the host's copy metadata:
+    /// its copy check's for that range, when it set one, or the fixed metadata.
+    fn write_clipboard(&self, range: std::ops::Range<usize>, text: String, cx: &mut Context<Self>) {
         let metadata = match &self.copy_check {
-            Some(check) => check(&self.content, range.clone(), cx).metadata,
+            Some(check) => check(&self.content, range, cx).metadata,
             None => self.copy_metadata.clone(),
         };
-        // What the reader sees is what a hand copy takes; the host's check
-        // marks a copy that shows a name's real wording.
-        let text = self.display_text(range);
         cx.write_to_clipboard(match metadata {
             Some(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
             None => ClipboardItem::new_string(text),
@@ -697,38 +980,21 @@ impl EditorState {
         self.copy_range()
     }
 
-    /// What a copy takes: the selection — extended back over the first
-    /// line's hidden list/task/quote prefix when the selection is multi-line
-    /// and starts exactly at that line's body start. With markers painted
-    /// (not text), "select the whole list" visually anchors AFTER the first
-    /// `1. `, so a verbatim copy dropped the first marker while every other
-    /// line kept its own. Raw mode (no markdown style) copies verbatim.
+    /// What a copy takes: the selection, with the first line's hidden prefix
+    /// when it starts right after it and goes on past the line, so a whole
+    /// list or section keeps its first mark as it keeps the others.
     fn copy_range(&self) -> std::ops::Range<usize> {
-        let (start, end) = (
-            self.selected_range.start.min(self.selected_range.end),
-            self.selected_range.start.max(self.selected_range.end),
-        );
-        if self.markdown_style.is_none() || !self.content[start..end].contains('\n') {
-            return start..end;
+        let range = self.selected_range.clone();
+        let (row, col) = self.row_col(range.start);
+        if col > 0 && col == self.hidden_prefix(row) && range.end > self.line_end(row) {
+            return range.start - col..range.end;
         }
-        let line_start = self.content[..start].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = self.content[line_start..]
-            .find('\n')
-            .map_or(self.content.len(), |i| line_start + i);
-        let line = &self.content[line_start..line_end];
-        let prefix_len = markdown_syntax::task_prefix(line)
-            .map(|(l, ..)| l)
-            .or_else(|| markdown_syntax::list_prefix(line).map(|(l, ..)| l))
-            .or_else(|| markdown_syntax::blockquote_prefix(line));
-        match prefix_len {
-            Some(plen) if start == line_start + plen => line_start..end,
-            _ => start..end,
-        }
+        range
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            self.write_clipboard(self.selected_range.clone(), cx);
+            self.copy_seen(self.selected_range.clone(), cx);
             self.replace_text_in_range(None, "", window, cx);
         }
     }
@@ -963,20 +1229,8 @@ impl EntityInputHandler for EditorState {
             .unwrap_or(self.selected_range.clone());
         // An edit never cuts a name: one it touches inside goes whole.
         let range = self.widen_to_names(range);
-        self.record_edit(&range, new_text);
-        self.content =
-            self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
-        let caret = range.start + new_text.len();
-        self.selected_range = caret..caret;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        self.goal_x = None;
-        // Keep unaffected diagnostics valid across the edit (shift those after
-        // it, drop those it overlapped); the host recomputes the edited region.
-        self.remap_diagnostics(&range, new_text.len());
-        self.reveal_caret = true;
-        self.emit_changed(cx);
-        cx.notify();
+        let edit = self.seen_edit(range, new_text);
+        self.replace_exact(edit, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -995,11 +1249,20 @@ impl EntityInputHandler for EditorState {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        // What a composition replaces goes first, its marks kept whole.
+        let replaces = self.marked_range.is_none() && !range.is_empty();
+        let range = if replaces {
+            let edit = self.seen_edit(range, "");
+            self.replace_exact(edit, cx);
+            self.selected_range.clone()
+        } else {
+            range
+        };
         // Composition updates retain the existing editor undo contract: only
         // the commit records a snapshot. Hosts still receive every exact change.
         // The state a composition starts from is an undo point too, so Undo
         // still reaches a host's step just before it (a decision).
-        if self.marked_range.is_none() && !new_text.is_empty() {
+        if self.marked_range.is_none() && !new_text.is_empty() && !replaces {
             self.push_undo_point();
         }
         self.content_gen += 1;
@@ -1155,7 +1418,7 @@ mod tests {
             editor.indent(&Indent, window, cx);
             editor.undo(&Undo, window, cx);
             assert_eq!(editor.text(), "Anna\n- [ ] task");
-            editor.copy_plain(window, cx);
+            editor.copy_markdown(window, cx);
             assert!(
                 cx.read_from_clipboard()
                     .unwrap()
@@ -1182,7 +1445,7 @@ mod tests {
             type CopyFn = fn(&mut EditorState, &mut Window, &mut Context<EditorState>);
             let copies: [CopyFn; 3] = [
                 |e, w, cx| e.copy(&Copy, w, cx),
-                |e, w, cx| e.copy_plain(w, cx),
+                |e, w, cx| e.copy_markdown(w, cx),
                 |e, w, cx| e.cut(&Cut, w, cx),
             ];
             for copy in copies {
@@ -1211,7 +1474,7 @@ mod tests {
             assert_eq!(editor.text(), "я👩‍💻");
 
             editor.select_all(&SelectAll, window, cx);
-            editor.copy_plain(window, cx);
+            editor.copy_markdown(window, cx);
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().as_deref(),
                 Some("я👩‍💻")
@@ -1312,7 +1575,7 @@ mod tests {
             type CopyFn = fn(&mut EditorState, &mut Window, &mut Context<EditorState>);
             let copies: [CopyFn; 3] = [
                 |e, w, cx| e.copy(&Copy, w, cx),
-                |e, w, cx| e.copy_plain(w, cx),
+                |e, w, cx| e.copy_markdown(w, cx),
                 |e, w, cx| e.cut(&Cut, w, cx),
             ];
             for copy in copies {
