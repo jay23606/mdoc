@@ -227,6 +227,9 @@ pub struct Review {
     /// merge another document makes after shows once this review follows
     /// it.
     grouped: HashSet<String>,
+    /// The identity here of the name each identity of `grouped` shows as:
+    /// its mentions are that one's (#1438).
+    roots: BTreeMap<u64, u64>,
     /// The wordings whose mark here an Undo took back, until a mark of
     /// one again (#1527 Decision 55): saved as `left_off`. Outside the
     /// undo history, as an Undo writes it.
@@ -532,7 +535,10 @@ impl Review {
             .exclusions
             .iter()
             .filter(|e| !e.silent)
-            .map(|e| (e.range.clone(), e.original.clone(), e.identity))
+            .map(|e| {
+                let identity = e.identity.map(|id| self.shown_as(id));
+                (e.range.clone(), e.original.clone(), identity)
+            })
             .collect()
     }
     /// Where mentions were marked Not a name.
@@ -548,6 +554,7 @@ impl Review {
     /// out of the Project. A homonym's other identity is not this one.
     pub fn not_a_name_wordings(&self) -> Vec<(Option<u64>, Arc<str>)> {
         let shown = |identity: Option<u64>, wording: &str| {
+            let identity = identity.map(|id| self.shown_as(id));
             self.candidates().iter().any(|c| {
                 self.variant(c.variant)
                     .is_some_and(|v| v.original.as_ref() == wording)
@@ -555,11 +562,11 @@ impl Review {
             }) || self.applied().iter().any(|a| {
                 a.step.original_shared().as_ref() == wording
                     && Some(a.step.identity).filter(|id| *id != 0) == identity
-            }) || self
-                .tracking
-                .exclusions
-                .iter()
-                .any(|e| !e.silent && e.original.as_ref() == wording && e.identity == identity)
+            }) || self.tracking.exclusions.iter().any(|e| {
+                !e.silent
+                    && e.original.as_ref() == wording
+                    && e.identity.map(|id| self.shown_as(id)) == identity
+            })
         };
         let mut wordings: Vec<(Option<u64>, Arc<str>)> = (self.identities.dropped().iter())
             .map(|(owner, wording)| (Some(*owner), wording.clone()))
@@ -693,7 +700,18 @@ impl Review {
         restored: Vec<(Applied, Range<usize>)>,
     ) -> Vec<(Applied, Range<usize>)> {
         (restored.into_iter())
-            .map(|(applied, range)| (self.following_table(&applied), range))
+            .map(|(applied, range)| {
+                let mut applied = self.following_table(&applied);
+                // Put back as its own name's, which may only show as the
+                // one it was replaced as.
+                let own = (applied.step.name.as_ref())
+                    .and_then(|name| self.identity_by_key(&name.name))
+                    .filter(|own| self.shown_as(*own) == applied.step.identity);
+                if let Some(own) = own {
+                    Arc::make_mut(&mut applied.step).identity = own;
+                }
+                (applied, range)
+            })
             .collect()
     }
     /// Text edits returning these applied occurrences to their first
@@ -725,11 +743,18 @@ impl Review {
         self.revision.advance();
         let restored = self.following_tables(restored);
         for (old, range) in &restored {
-            let separated = self
-                .candidates
-                .by_original(&old.step.before)
-                .and_then(|group| self.variant_identity(group))
-                .is_some_and(|id| id != old.step.identity);
+            let Some(group) = self.candidates.by_original(&old.step.before) else {
+                continue;
+            };
+            // A pinned one is its own name's, also while that name shows
+            // as its variant's: an unlink tells them apart again.
+            let separated = match old.step.pinned {
+                true => self
+                    .own_identity(group)
+                    .is_some_and(|id| id != old.step.identity),
+                false => (self.variant_identity(group))
+                    .is_some_and(|id| id != self.shown_as(old.step.identity)),
+            };
             if separated {
                 self.tracking.commit_assignment(
                     history,
@@ -1247,7 +1272,7 @@ impl Review {
                     self.candidates.push(variant);
                     result.mentions.push(Vec::new());
                     // A new spelling joins its seed's name (#1653, gap 13).
-                    if let Some(identity) = self.variant_identity(id) {
+                    if let Some(identity) = self.own_identity(id) {
                         self.join_name(&original, identity);
                     }
                     id
@@ -1856,26 +1881,12 @@ impl Review {
                 Ok(ReplacementPlan {
                     range: range.clone(),
                     before: group.original.clone(),
-                    after: self.shown_alias(identity),
+                    after: identity.alias.as_str().into(),
                     category: identity.category,
                     identity: identity.id,
                 })
             })
             .collect()
-    }
-    /// The alias `identity` shows as: its group's, its name merged into
-    /// another in the table, so a mention pinned to a name merged since
-    /// takes the group's alias while it keeps its own name (#1653, item 3).
-    fn shown_alias(&self, identity: &Identity) -> Arc<str> {
-        let group = (!identity.key.is_empty())
-            .then(|| self.names.names.shown(&identity.key))
-            .flatten()
-            .filter(|group| group.id != identity.key)
-            .filter(|_| self.grouped.contains(&identity.key));
-        group.map_or_else(
-            || identity.alias.as_str().into(),
-            |group| group.alias.into(),
-        )
     }
     /// Re-alias applied mentions whose identity alias changed since application.
     pub fn alias_corrections(&self, source: &str) -> Result<Vec<ReplacementPlan>, String> {
@@ -1900,7 +1911,7 @@ impl Review {
                         .and_then(|group| self.identity_by_key(&group.id))
                         .or_else(|| self.identity_by_key(&name.name))
                 })
-                .unwrap_or(step.identity);
+                .unwrap_or_else(|| self.shown_as(step.identity));
             let Some(identity) = self.identity(id) else {
                 continue;
             };
@@ -1911,7 +1922,7 @@ impl Review {
                     Some(shown) => Arc::from(shown.alias),
                     None => continue,
                 },
-                None => self.shown_alias(identity),
+                None => identity.alias.as_str().into(),
             };
             if applied.step.after != after {
                 plans.push(ReplacementPlan {
@@ -1976,7 +1987,7 @@ impl Review {
             .filter_map(|(id, range)| {
                 let group = self.variant(id)?;
                 group.mentions.contains(&range).then(|| {
-                    let identity = self.occurrence_identity(id, &range);
+                    let identity = self.own_occurrence(id, &range);
                     (range, group.original.clone(), identity)
                 })
             })
@@ -1998,7 +2009,7 @@ impl Review {
             .filter_map(|(id, range)| {
                 let group = self.variant(id)?;
                 group.mentions.contains(&range).then(|| {
-                    let identity = self.occurrence_identity(id, &range);
+                    let identity = self.own_occurrence(id, &range);
                     (range, group.original.clone(), identity)
                 })
             })
@@ -2014,7 +2025,7 @@ impl Review {
             if let Some(range) = single {
                 if group.mentions.contains(&range) {
                     let original = group.original.clone();
-                    let identity = self.occurrence_identity(id, &range);
+                    let identity = self.own_occurrence(id, &range);
                     self.tracking.keep(range, original, identity);
                 }
             } else {

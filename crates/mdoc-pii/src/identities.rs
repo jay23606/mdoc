@@ -775,6 +775,8 @@ impl Review {
     /// identity of one, now or at any point of undo history, is forgotten
     /// here too, its replaced occurrences kept (Decision 16).
     pub fn follow_forgotten(&mut self) {
+        // A name merged into a forgotten one is itself again first.
+        self.regroup();
         // From one read of the table: a key only an undo state shows is
         // one of them too.
         let keys: Vec<String> = (self.names.names.names().into_iter())
@@ -900,10 +902,51 @@ impl Review {
         self.identities.get(id)
     }
     pub fn variant_identity(&self, group: u64) -> Option<u64> {
+        self.own_identity(group).map(|id| self.shown_as(id))
+    }
+    /// The identity variant `group` is of, whatever its name shows as: what
+    /// its occurrences are saved under.
+    pub(super) fn own_identity(&self, group: u64) -> Option<u64> {
         self.variant_lineage(group)
             .find_map(|g| self.identities.policy.variants.get(&g.id).copied())
             .or_else(|| self.variant(group).map(|g| g.identity))
             .filter(|id| self.identities.get(*id).is_some())
+    }
+    /// [`Self::own_identity`] of the mention at `range`: what a Keep of it
+    /// is recorded under, so an unlink leaves it its own name's.
+    pub(super) fn own_occurrence(&self, group: u64, range: &Range<usize>) -> Option<u64> {
+        (self.tracking.assignment(range).map(|a| a.identity)).or_else(|| self.own_identity(group))
+    }
+    /// A link made here and undone in the table since, by another document
+    /// or its Project, leaves each place not yet replaced its own name's.
+    pub(super) fn drop_undone_links(&mut self) {
+        let door = self.names.names.clone();
+        let undone: Vec<(u64, u64, String)> = (self.variants().iter())
+            .filter_map(|variant| {
+                let target = *self.identities.policy.variants.get(&variant.id)?;
+                let own = self.identity(variant.identity)?;
+                let into = self.identity(target)?;
+                // One linked here only, across categories, is no table's.
+                let merged = own.category == into.category
+                    && self.identities.absorbed(target).contains(&own.key);
+                let (own_group, group) = (door.shown(&own.key)?, door.shown(&into.key)?);
+                (merged && own_group.id != group.id).then(|| (variant.id, target, own.key.clone()))
+            })
+            .collect();
+        for (variant, target, key) in undone {
+            self.revision.advance();
+            let policy = Arc::make_mut(&mut self.identities.policy);
+            policy.variants.remove(&variant);
+            if let Some(absorbed) = policy.absorbed.get_mut(&target) {
+                absorbed.retain(|other| *other != key);
+            }
+        }
+    }
+
+    /// The identity here whose name identity `id` shows as, once this
+    /// review followed the link ([`Self::regroup`]): itself when none.
+    pub(super) fn shown_as(&self, id: u64) -> u64 {
+        self.roots.get(&id).copied().unwrap_or(id)
     }
     fn variant_lineage(&self, group: u64) -> impl Iterator<Item = &super::Variant> {
         std::iter::successors(self.variant(group), |g| {
@@ -913,7 +956,7 @@ impl Review {
     pub fn occurrence_identity(&self, group: u64, range: &Range<usize>) -> Option<u64> {
         self.tracking
             .assignment(range)
-            .map(|a| a.identity)
+            .map(|a| self.shown_as(a.identity))
             .or_else(|| self.variant_identity(group))
     }
     pub fn identity_snapshot(&self) -> IdentitySnapshot {
@@ -1867,7 +1910,12 @@ impl Review {
             })
             .flat_map(|other| self.identities.absorbed(other))
             .collect();
+        let shown = (self.roots.iter())
+            .filter(|(_, root)| **root == id)
+            .filter_map(|(other, _)| Some(&self.identities.get(*other)?.key))
+            .filter(|key| !absorbed.contains(key));
         (absorbed.iter())
+            .chain(shown)
             .filter(|key| !deeper.contains(key))
             .cloned()
             .collect()
@@ -1879,7 +1927,7 @@ impl Review {
         // shows as now keeps its own (#1645, item 3).
         let mut wordings: HashMap<u64, Vec<Arc<str>>> = HashMap::new();
         for variant in self.variants() {
-            let Some(shown) = self.variant_identity(variant.id) else {
+            let Some(shown) = self.own_identity(variant.id) else {
                 continue;
             };
             let own = (self
