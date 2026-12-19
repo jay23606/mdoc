@@ -269,10 +269,11 @@ impl DocumentView {
     }
     /// The panel's width while it shows.
     pub(crate) fn panel_width(&self, window: &Window) -> gpui::Pixels {
-        px(Self::panel_width_in(
-            self.chrome_width(window),
-            self.pii.mapping.width.get(),
-        ))
+        px(self.panel_width_at(self.chrome_width(window)))
+    }
+    /// The same in a document view `width` wide.
+    pub(crate) fn panel_width_at(&self, width: f32) -> f32 {
+        Self::panel_width_in(width, self.pii.mapping.width.get())
     }
     /// Its width in a document view `width` wide: the one `dragged` to, as
     /// far as the text keeps its least, else a share, which it always may.
@@ -350,6 +351,12 @@ impl DocumentView {
         let count = entries.len();
         let bounds = mapping.bounds.clone();
         let busy = self.pii.scanning();
+        // Names the Project knows are no search of this document.
+        let find = if self.names_searched() {
+            text::RESCAN
+        } else {
+            crate::document::text::FIND_NAMES
+        };
         let pending = self.pii.review.remaining();
         let history = self.editor.read(cx).history_id();
         // The latest step's after-action notice, newest kind first.
@@ -683,7 +690,7 @@ impl DocumentView {
                                 )
                             })
                             .child(
-                                ui::link_button("review-rescan", text::RESCAN, theme, !busy)
+                                ui::link_button("review-rescan", find, theme, !busy)
                                     .when(cfg!(test), |v| {
                                         v.debug_selector(|| "review-rescan".into())
                                     })
