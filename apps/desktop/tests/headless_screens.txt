@@ -217,6 +217,7 @@ table-names-for-ai
 table-name-card
 table-name-wide
 table-name-undecided
+text-menu-key
 focus-text
 focus-for-ai
 focus-original

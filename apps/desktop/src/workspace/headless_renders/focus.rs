@@ -475,13 +475,14 @@ fn table(d: &mut Driver, restore: &impl Fn(&mut Driver) -> Result<()>) -> Result
         return Err("a slow press on Insert row below adds no row".into());
     }
     restore(d)?;
-    // By the keys alone: past Paste to Row, into its rows and back, then a
-    // choice, after which the text has the focus again. In the smallest
-    // window.
+    // By the keys alone, from the menu's own key: past Paste to Row, into
+    // its rows and back, then a choice, after which the text has the focus
+    // again. In the smallest window.
     d.resize(720., 480.)?;
-    let at = cell(d)?;
+    cell(d)?;
     let before = text(d)?;
-    press(d, at, MouseButton::Right)?;
+    d.key("shift-f10")?;
+    d.settle()?;
     let keys = |d: &mut Driver, keys: &[&str]| {
         for key in keys {
             d.key(key)?;
