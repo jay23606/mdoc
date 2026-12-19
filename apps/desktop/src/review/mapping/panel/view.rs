@@ -442,13 +442,9 @@ impl DocumentView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &ui::CloseMenu, window, cx| {
-                // An open row or filter menu closes before the panel (#92).
-                if !this.close_panel_menu(window, cx) {
-                    this.close_replacements(window, cx);
-                }
-                cx.stop_propagation();
-            }))
+            .on_action(
+                cx.listener(|this, _: &ui::CloseMenu, window, cx| this.panel_escape(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &mdoc_editor::Undo, window, cx| {
                 this.undo_last_step(window, cx);
                 cx.stop_propagation();
@@ -512,9 +508,12 @@ impl DocumentView {
                         uniform_list(
                             "replacement-list",
                             count,
-                            cx.processor(move |this, indices: Range<usize>, _, cx| {
+                            cx.processor(move |this, indices: Range<usize>, window, cx| {
+                                let keys = this.pii.mapping.focus.is_focused(window);
                                 indices
-                                    .map(|index| this.panel_row(index, entries[index].clone(), cx))
+                                    .map(|index| {
+                                        this.panel_row(index, entries[index].clone(), keys, cx)
+                                    })
                                     .collect()
                             }),
                         )
