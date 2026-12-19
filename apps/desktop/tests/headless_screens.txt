@@ -212,9 +212,11 @@ ask-unfiled
 project-ask-menu
 table-names
 table-names-menu
+table-menu-tall
 table-names-for-ai
 table-name-card
 table-name-wide
+table-name-undecided
 focus-text
 focus-for-ai
 focus-original
@@ -232,6 +234,7 @@ table-add-row
 table-row-menu
 table-column-menu
 table-context-menu
+table-menu-keys
 small-names
 small-sidebar
 focus-mode

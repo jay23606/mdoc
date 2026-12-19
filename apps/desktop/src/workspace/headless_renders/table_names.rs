@@ -71,32 +71,7 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
             let editor = w.active_view().unwrap().read(cx).editor.read(cx);
             editor.annotation_bounds(id).expect("drawn").center()
         })?;
-        for press in [true, false] {
-            d.cx.update_window(d.window, |_, window, cx| {
-                window.simulate_mouse_move(at, cx);
-                let (button, modifiers) = (gpui::MouseButton::Left, Default::default());
-                window.dispatch_event(
-                    match press {
-                        true => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                            button,
-                            position: at,
-                            modifiers,
-                            click_count: 1,
-                            first_mouse: false,
-                        }),
-                        false => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                            button,
-                            position: at,
-                            modifiers,
-                            click_count: 1,
-                        }),
-                    },
-                    cx,
-                );
-            })
-            .map_err(|e| e.to_string())?;
-            d.settle()?;
-        }
+        click(d, at)?;
         d.change(|w, window, cx| {
             w.active_view().unwrap().update(cx, |v, cx| {
                 let found = v.editor.read(cx).active_annotation();
@@ -167,7 +142,15 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
     })
     .map_err(|e| e.to_string())?;
     d.capture_with("table-names-menu", json!({}))?;
+    // Taller than its window, as with a misspelled word's rows: from its
+    // first row, where the Tab walk ended, ↑ goes to the last, which scrolls
+    // into view.
+    d.resize(720., 300.)?;
+    d.key("up")?;
+    d.settle()?;
+    d.capture_with("table-menu-tall", json!({"viewport": [720., 300.]}))?;
     d.key("escape")?;
+    d.resize(1100., 760.)?;
     d.change(|w, window, cx| {
         let view = w.active_view().unwrap();
         view.update(cx, |v, cx| v.show_for_ai(true, window, cx));
@@ -218,6 +201,7 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
     );
     step_past_the_edge(d, &many)?;
     d.capture_with("table-name-wide", json!({"viewport": [720., 480.]}))?;
+    undecided_beside_the_panel(d)?;
     d.change(|w, window, cx| {
         let view = w.active_view().unwrap();
         view.update(cx, |v, cx| {
@@ -225,6 +209,96 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
         });
     })?;
     d.resize(1100., 760.)
+}
+
+/// A press and its release at `at`, each with frames drawn after it.
+fn click(d: &mut Driver, at: gpui::Point<gpui::Pixels>) -> Result<()> {
+    for press in [true, false] {
+        d.cx.update_window(d.window, |_, window, cx| {
+            window.simulate_mouse_move(at, cx);
+            let (button, modifiers) = (gpui::MouseButton::Left, Default::default());
+            window.dispatch_event(
+                match press {
+                    true => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    false => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                },
+                cx,
+            );
+        })
+        .map_err(|e| e.to_string())?;
+        d.settle()?;
+    }
+    Ok(())
+}
+
+/// Names to decide, their panel open, in the smallest window: each place's
+/// card is whole, opened by a press and by ⌥↓ from the card before.
+fn undecided_beside_the_panel(d: &mut Driver) -> Result<()> {
+    let text = "# Parties and representatives\n\nAnna Petrova signed for both sides on 4 May.\n\n\
+        | Northwind Traders Ltd | Signed by | Fee |\n| --- | :-: | --: |\n\
+        | Claimant | **Anna Petrova** | £750 to Anna Petrova |\n\
+        | Adviser | Professor Alexandra Vasilevskaya, for Northwind Traders Ltd, with Anna \
+        Petrova as her witness at the hearing | £1,200 |\n| Witness | nobody | Anna Petrova |\n";
+    d.change(|w, window, cx| {
+        w.new_tab(window, cx);
+        w.active_view().unwrap().update(cx, |v, cx| {
+            v.editor.update(cx, |e, cx| e.set_text(text, cx));
+        });
+    })?;
+    d.settle()?;
+    d.change(|w, window, cx| {
+        w.active_view().unwrap().update(cx, |v, cx| {
+            let found = (text.match_indices("Anna Petrova"))
+                .map(|(at, name)| Detection {
+                    range: at..at + name.len(),
+                    category: Category::Person,
+                    score: 1.,
+                    recognizer: Recognizer::Model,
+                })
+                .collect();
+            v.pii.set_reviewing(true);
+            (v.pii.review_mut().ingest(text, found)).expect("the names");
+            v.pii.add_scan(Default::default());
+            v.review_changed(cx);
+            v.show_replacements(window, cx);
+        });
+    })?;
+    d.settle()?;
+    let second = d.change(|w, _, cx| {
+        let view = w.active_view().unwrap().read(cx);
+        let id = view.pii.review().candidates()[1].id;
+        let name = view.editor.read(cx).annotation_bounds(id);
+        name.expect("drawn").center()
+    })?;
+    click(d, second)?;
+    super::focus::card_shows(d)?;
+    for key in ["alt-down", "alt-down", "alt-down", "alt-up", "alt-up"] {
+        let active = |d: &mut Driver| {
+            d.change(|w, _, cx| {
+                let editor = &w.active_view().unwrap().read(cx).editor;
+                editor.read(cx).active_annotation()
+            })
+        };
+        let was = active(d)?;
+        d.key(key)?;
+        d.settle()?;
+        if active(d)? == was {
+            return Err(format!("{key} stays on the card's name"));
+        }
+        super::focus::card_shows(d)?;
+    }
+    d.capture_with("table-name-undecided", json!({"viewport": [720., 480.]}))
 }
 
 /// Open `text`, and step between its name's two places.
