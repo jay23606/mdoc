@@ -21,8 +21,9 @@ what each piece does; this page says how they fit and why.
   a dry run against shadow commits, not a shadow run's own `merge-gate`.
 
 The hosted jobs are the `ci-*.yml` workflows. The PC posts `ci/windows`;
-`merge-gate.sh` dispatches its hosted fallback. Android is paused (#1610):
-no job runs for it, and the gate names it paused.
+`merge-gate.sh` dispatches its hosted fallback. Hosted `ci/macos`
+falls back to a Mac (`queue-runner-mac.sh`). Android is paused
+(#1610): no job runs for it, and the gate names it paused.
 
 ## Hosted iOS
 
@@ -59,8 +60,7 @@ no job runs for it, and the gate names it paused.
   flakes).
 - An advisory with no fix yet gets a dated `deny.toml` ignore with its
   reason.
-- A dedicated CI Mac is reconsidered only if capacity re-runs still fail
-  more than about once a week.
+- iOS joins that Mac only if it still lacks runners weekly (#1940).
 - Build tools (sccache, other linkers, Cranelift) wait until a job's warm
   build step passes 5 minutes; building takes 2 to 4 minutes of each job.
 
