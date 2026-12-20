@@ -17,8 +17,7 @@ pub struct Step {
     pub predecessor: Option<Arc<Step>>,
     /// The name whose wording `original` is, as the door numbered it when
     /// this step was taken: what a save by name restores it to, even once
-    /// that name is forgotten. Kept in memory only; format 2 does not
-    /// write it.
+    /// that name is forgotten.
     pub name: Option<crate::names::NameRef>,
     /// `name` is its pinned mention's, not its wording's: a later step
     /// carries it whatever its wording's name becomes (#1653).
@@ -694,6 +693,16 @@ impl Tracking {
         };
         let theirs: HashSet<u64> = line(a).into_iter().collect();
         line(b).into_iter().find(|at| theirs.contains(at))
+    }
+    /// The states its journal reaches, the current one included.
+    pub(crate) fn states_kept(&self) -> usize {
+        self.journal.len() + 1
+    }
+    /// History starts over at `history`, the current state: no journal.
+    pub(crate) fn start_at(&mut self, history: u64) {
+        self.journal.clear();
+        self.oldest = history;
+        self.head = history;
     }
     fn prune(&mut self, retained: &[u64]) {
         // Each retained state's line is kept down to the state they all

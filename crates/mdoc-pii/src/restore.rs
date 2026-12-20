@@ -1549,8 +1549,6 @@ impl Review {
                 .nth(1)
                 .is_some()
         };
-        let door = self.names.names.clone();
-        let table = door.names();
         let mut refused: HashSet<Arc<str>> = HashSet::new();
         for name in names {
             // An identity this review has by its id already takes the
@@ -1561,20 +1559,16 @@ impl Review {
                 None => {
                     self.next_id += 1;
                     let id = self.next_id;
-                    self.identities.add(super::Identity {
+                    let identity = super::Identity {
                         id,
                         key: name.id.clone(),
                         alias: name.alias.clone(),
                         category: name.category,
                         owner: None,
                         custom_alias: name.custom,
-                    });
-                    let absorbed: Vec<String> = (table.iter())
-                        .filter(|other| other.merged_into.as_ref() == Some(&name.id))
-                        .map(|other| other.id.clone())
-                        .collect();
-                    let first = name.wordings.first().map(|(_, w)| w);
-                    (self.identities).seed_restoration(id, &name.earlier, &absorbed, first);
+                    };
+                    let door = self.names.names.clone();
+                    self.identities.add(identity, door.as_ref());
                     id
                 }
             };

@@ -365,8 +365,29 @@ impl ReviewText {
             retained: self.retained(),
         };
         self.review.on_transaction(&transaction, &self.text);
+        // The state reached shows its names as the table groups them now,
+        // as the desktop's render after travel does: a merge undone here
+        // that the table also holds no longer shows the other's alias.
+        self.review.regroup();
         // Desktop rediscovers proposals after travel (its `Changed`).
         self.refresh();
+    }
+
+    /// After its first save took it onto a table that lacks a name it
+    /// made before (one the save did not store): Undo and Redo start over
+    /// here, as at a reopen. The text and the review as they are now stay,
+    /// and the next step can be undone. With no name lacking, the whole
+    /// history stays.
+    pub(super) fn start_over_if_a_name_is_lacking(&mut self) {
+        if !self.review.lacks_a_name() {
+            return;
+        }
+        self.undo.clear();
+        self.redo.clear();
+        self.step = None;
+        self.refused = None;
+        self.typing = super::typing::Run::None;
+        self.review.start_history_at(self.history);
     }
 
     pub fn can_undo(&self) -> bool {
