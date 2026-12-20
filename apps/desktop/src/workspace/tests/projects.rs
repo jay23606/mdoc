@@ -6,6 +6,7 @@ pub(super) mod folder_sheet;
 mod forgotten_redo;
 mod forgotten_travel;
 mod forgotten_wordings;
+mod move_asks;
 pub(super) mod move_into;
 mod names_at_once;
 mod names_elsewhere;
@@ -911,7 +912,9 @@ fn the_project_page_moves_a_document_whose_tab_never_loaded(cx: &mut TestAppCont
         let owner = mdoc_vault::Owner::Project(project.clone());
         let names = vault.names(&owner).unwrap();
         let anna = names.alias_holder("PERSON_1").unwrap();
-        let name = names.add_wording(&anna, "Anna Petrova").unwrap();
+        let (name, _) = names
+            .add_wording(&anna, "Anna Petrova", mdoc_pii::names::How::Found)
+            .unwrap();
         let saved = mdoc_pii::saved::SavedReview {
             applied: vec![mdoc_pii::saved::SavedApplied {
                 id: 1,
@@ -1054,7 +1057,11 @@ fn an_unfiled_delete_never_takes_a_document_moved_into_a_project_while_it_asked(
     });
     cx.run_until_parked();
     // A folder sheet's Add to a Project ends while the question shows.
-    vault.move_document(&ids[1], Some(&project.id)).unwrap();
+    vault
+        .move_document(&ids[1], Some(&project.id), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     cx.simulate_prompt_answer("Delete");
     cx.run_until_parked();
     assert!(vault.document(&ids[0]).is_ok(), "nothing was deleted");
@@ -1345,7 +1352,9 @@ fn a_project_delete_that_finds_other_documents_writes_nothing(cx: &mut TestAppCo
     let members = cx.update(|_, cx| tabs.read(cx).project_members(&project));
     // Another handle moves a document in after the question.
     vault
-        .move_document(other_id.as_str(), Some(&project))
+        .move_document(other_id.as_str(), Some(&project), &[])
+        .unwrap()
+        .done()
         .unwrap();
     tabs.update_in(cx, |tabs, window, cx| {
         let unfiled = mdoc_vault::ProjectDocuments::MoveToUnfiled;
@@ -1425,4 +1434,75 @@ fn a_move_gives_the_projects_open_members_its_names_at_once(cx: &mut TestAppCont
         assert_ne!(view.pii.review().identity(id).unwrap().alias, "PERSON_2");
         let _ = cx;
     });
+}
+
+/// #1985: Ann Penrow merged into Bob Cox in a Project's list, then a
+/// document there found "Penrow" as a form of Ann Penrow. The form hides
+/// as the group, and it is Ann Penrow's wording: her name holds it, Bob
+/// Cox's never does.
+#[gpui::test]
+fn a_form_found_while_merged_is_the_name_it_was_matched_to(cx: &mut TestAppContext) {
+    use mdoc_pii::Category::Person;
+    use mdoc_pii::names::Names as _;
+    const TEXT: &str = "Ann Penrow met Dee. Then Penrow left Rome.";
+    let dir = tempfile::tempdir().unwrap();
+    let (tabs, cx) = boot(cx, Session::default());
+    cx.simulate_resize(size(px(1400.), px(850.)));
+    let first = open_applied(
+        &tabs,
+        cx,
+        dir.path(),
+        "a.md",
+        "Bob Cox came. Ann Penrow paid.",
+        &[("Bob Cox", Person), ("Ann Penrow", Person)],
+    );
+    let project = new_project(&tabs, cx, first);
+    let vault = vault(&tabs, cx);
+    let owner = mdoc_vault::Owner::Project(project.clone());
+    let names = || vault.names(&owner).unwrap();
+    let holder = |wording: &str| {
+        (names().names().into_iter())
+            .find(|n| n.wordings.iter().any(|(_, w)| &**w == wording))
+            .unwrap()
+            .id
+    };
+    let (bob, ann) = (holder("Bob Cox"), holder("Ann Penrow"));
+    names().merge(&ann, &bob).unwrap();
+    let path = dir.path().join("letter.md");
+    std::fs::write(&path, TEXT).unwrap();
+    tabs.update_in(cx, |tabs, window, cx| tabs.open_path(path, window, cx));
+    cx.run_until_parked();
+    let id = cx.update(|_, cx| tabs.read(cx).tabs.active());
+    move_tab(&tabs, cx, id, Some(&project));
+    let view = active(&tabs, cx);
+    view.update_in(cx, |view, _, cx| {
+        view.pii.set_reviewing(true);
+        (view.pii).add_scan(mdoc_store::settings::PiiConfig::default());
+        let found = |range: std::ops::Range<usize>| mdoc_pii::Detection {
+            range,
+            category: Person,
+            score: 1.,
+            recognizer: mdoc_pii::Recognizer::Model,
+        };
+        let review = view.pii.review_mut();
+        (review.ingest(TEXT, vec![found(0..10), found(15..18)])).unwrap();
+        view.review_changed(cx);
+    });
+    wait(cx, 800);
+    view.update_in(cx, |view, window, cx| {
+        view.apply_all_pii(&PiiApplyAll, window, cx)
+    });
+    wait(cx, 800);
+    wait(cx, 800);
+    let stored = vault
+        .document(&document_of(&tabs, id, cx))
+        .unwrap()
+        .markdown;
+    assert!(!stored.contains("Penrow"), "{stored}");
+    let holds = |id: &str| -> Vec<String> {
+        let name = names().name(id).unwrap();
+        name.wordings.iter().map(|(_, w)| w.to_string()).collect()
+    };
+    assert_eq!(holds(&bob), ["Bob Cox"]);
+    assert_eq!(holds(&ann), ["Ann Penrow", "Penrow"]);
 }

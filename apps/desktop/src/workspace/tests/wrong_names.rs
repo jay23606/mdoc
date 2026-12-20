@@ -36,6 +36,10 @@
 //! - A reply is always written from the aliases its document shows when it
 //!   is pasted. One answering a copy older than a renumbering names what its
 //!   aliases name by then, which the app cannot know.
+//! - **A name forgotten in a Project** restores nothing there, in a text or
+//!   a reply, and restores again after a move back; a move that brings it
+//!   there asks first, and its Move answers ([`forgotten`]): whom the
+//!   question gives, the text restores no more there.
 //! - **A reply's token may restore no one** and pass. How often one does
 //!   whose person is known and undisputed is counted ([`Reached::no_one`])
 //!   and printed: a number to compare, since a change that restores less
@@ -388,6 +392,8 @@ struct Pasted {
     /// [`Written::handed`] of its document when it was written: only those
     /// copies can it answer.
     handed: Handed,
+    /// [`Written::shown`] then: the names its tokens are of.
+    shown: [Shown; 6],
 }
 
 /// Whom copies sent each alias for: for each copy that carried the alias,
@@ -400,6 +406,9 @@ struct World {
     finder: fn(&str) -> Vec<Detection>,
     documents: Vec<Written>,
     projects: Vec<String>,
+    /// Each Project there was, with its name: a question may name one whose
+    /// delete is written while it is asked.
+    called: BTreeMap<String, String>,
     /// Each pasted reply, by the tag its text starts with.
     replies: Vec<Pasted>,
     /// How much the sequence reached, for [`Reached`].
@@ -419,9 +428,19 @@ struct World {
     /// Each document's place, the merges in force there and the notice, as
     /// the last check saw them: a move since brings those merges along.
     seen: Option<Seen>,
-    /// The names each Project forgot: a document arriving there later
-    /// brings them forgotten, under a fresh id (names-moves.md, Undo).
-    forgotten_in: BTreeMap<String, BTreeSet<usize>>,
+    /// The names each place holds, and those forgotten there.
+    places: Places,
+    /// Each move's question agreed to, until what it is about lands.
+    agreed: Vec<Agreed>,
+    /// The documents a move not landed yet may take, and every one a move
+    /// took, which an Undo may take back.
+    going: BTreeSet<usize>,
+    gone: BTreeSet<usize>,
+    /// Whether a move's question is answered Cancel, by its step.
+    cancels: bool,
+    /// A move's question that should not have been asked, or one that was
+    /// not.
+    wrong_question: Option<String>,
     /// Each document's box: the replies its fills wrote, while they are
     /// one saved reply, and the Project that reply is of.
     boxes: HashMap<usize, (Vec<usize>, Option<String>)>,
@@ -481,16 +500,30 @@ struct Written {
     /// Merges in force where it was, brought along by its moves: whole or
     /// linked where it went (#1527 Decision 21).
     carried: BTreeSet<(usize, usize)>,
-    /// Names forgotten while it was a member: its text may keep their old
-    /// aliases, which nothing restores, though they are marked again.
+    /// Names it knew when they were forgotten where it was: one it still
+    /// shows restores again once it moves to where that is live.
     forgotten: BTreeSet<usize>,
-    /// The names each Project forgot while it was out of it: the Undo of a
-    /// move brings it back there with them forgotten (names-moves.md,
-    /// Undo), so its marks of them from before count no more.
-    forgotten_away: BTreeMap<String, BTreeSet<usize>>,
+    /// The marked and found ones forgotten where it was and not named by a
+    /// mark or a scan since. Nobody decided about them, so it must still
+    /// hide them itself; no other document knows them by it.
+    unnamed: BTreeSet<usize>,
+    /// Its slots as last seen, with the names their aliases are of.
+    shown: [Shown; 6],
+    /// Those marked or found when last seen.
+    named: BTreeSet<usize>,
     /// Whom its copies for AI sent each alias for, read from each copied
     /// text slot by slot as it left.
     handed: Handed,
+}
+
+impl World {
+    /// Where `document` was when the last move landed: its Project, or
+    /// itself, Unfiled.
+    fn place_seen(&self, document: usize) -> String {
+        let id = self.documents[document].id.to_string();
+        let place = (self.seen.as_ref()).and_then(|(places, ..)| places.get(&id)?.clone());
+        place.unwrap_or(id)
+    }
 }
 
 impl Written {
@@ -500,14 +533,18 @@ impl Written {
         self.taken_back.extend(before.difference(&self.marked));
     }
 
-    /// It knows `names` no more, in its history too, until marked or found
-    /// again.
+    /// `names` were forgotten where it is: its own mentions of them are
+    /// still to decide about, under no name.
     fn forget(&mut self, names: &BTreeSet<usize>) {
-        for marked in std::iter::once(&mut self.marked).chain(self.marked_at.values_mut()) {
-            marked.retain(|name| !names.contains(name));
-        }
-        self.found.retain(|name| !names.contains(name));
-        self.forgotten.extend(names);
+        (self.forgotten).extend((self.marked.union(&self.found)).filter(|n| names.contains(n)));
+        self.unnamed.extend(names);
+        self.named.retain(|name| !names.contains(name));
+    }
+
+    /// `name` was marked or found here: it has a name again.
+    fn name(&mut self, name: usize) {
+        self.taken_back.remove(&name);
+        self.unnamed.remove(&name);
     }
 }
 
@@ -676,8 +713,6 @@ struct Run<'a> {
     /// Each document's place before an Undo of a move: one refused
     /// (#1527 Decision 20) moves nothing.
     undoing: Option<Vec<(String, Option<String>)>>,
-    /// Whether the last step was an Undo of a move.
-    undid_move: bool,
 }
 
 impl Run<'_> {
@@ -691,6 +726,63 @@ impl Run<'_> {
             self.cx
                 .executor()
                 .advance_clock(Duration::from_millis(millis));
+            self.park();
+            self.answer();
+        }
+    }
+
+    /// Each question open: a move's is answered as its step says, any
+    /// other cancelled. A move asks about names its document shows, or one
+    /// merged with them, each live where it is and itself forgotten in the
+    /// Project the question names.
+    fn answer(&mut self) {
+        while let Some((asks, more)) = self.cx.pending_prompt() {
+            if asks.starts_with("You forgot ") {
+                let named = asks.split("If you move").next().unwrap_or_default();
+                let asked: BTreeSet<usize> = (NAMES.iter().enumerate())
+                    .filter(|(_, (name, _))| named.contains(name))
+                    .map(|(person, _)| person)
+                    .collect();
+                self.follow_shown();
+                let place = (asks.split_once('“'))
+                    .and_then(|(_, rest)| Some(rest.split_once('”')?.0.to_owned()));
+                self.projects();
+                let projects: Vec<String> = (self.world.called.iter())
+                    .filter(|(_, name)| Some(*name) == place.as_ref())
+                    .map(|(project, _)| project.clone())
+                    .collect();
+                let mut landings = BTreeSet::new();
+                for document in self.world.going.clone() {
+                    let same = self.same(document);
+                    let from = self.world.place_seen(document);
+                    let written = &self.world.documents[document];
+                    let shows = |person: usize| {
+                        (written.names.iter().zip(&written.shown))
+                            .any(|(name, shown)| same[*name] == same[person] && shown.named())
+                    };
+                    let to = (projects.iter()).filter(|to| {
+                        (asked.iter()).all(|person| {
+                            shows(*person) && self.world.places.may_ask(&from, to, *person)
+                        })
+                    });
+                    landings.extend(to.map(|to| (document, to.clone())));
+                }
+                if asked.is_empty() || landings.is_empty() {
+                    self.world.wrong_question = Some(format!("a move asks: {asks} {more}"));
+                }
+                if self.world.cancels {
+                    self.cx.simulate_prompt_answer("Cancel");
+                    self.park();
+                    continue;
+                }
+                self.world.agreed.push(Agreed {
+                    people: asked,
+                    landings,
+                });
+                self.cx.simulate_prompt_answer("Move");
+            } else {
+                self.cx.simulate_prompt_answer("Cancel");
+            }
             self.park();
         }
     }
@@ -738,9 +830,10 @@ impl Run<'_> {
     /// The Projects there are, in the order they were first seen: their ids
     /// are random, and a sequence runs the same each time.
     fn projects(&mut self) -> Vec<String> {
-        let there: Vec<String> = (vault(&self.tabs, self.cx).projects().into_iter())
-            .map(|project| project.id)
-            .collect();
+        let projects = vault(&self.tabs, self.cx).projects();
+        let called = projects.iter().map(|p| (p.id.clone(), p.name.clone()));
+        self.world.called.extend(called);
+        let there: Vec<String> = projects.into_iter().map(|project| project.id).collect();
         let seen = &mut self.world.projects;
         seen.retain(|id| there.contains(id));
         for id in there {
@@ -772,7 +865,14 @@ impl Run<'_> {
                 _ => false,
             };
         }
-        self.undid_move = op.kind == UndoMove;
+        match op.kind {
+            Move | MoveNew => drop(self.world.going.insert(document)),
+            UndoMove => self.world.going.extend(&self.world.gone),
+            _ => {}
+        }
+        if matches!(op.kind, Move | UndoMove) {
+            self.world.cancels = op.b >= 9;
+        }
         match op.kind {
             Mark => self.mark(document, op.b as usize % 6)?,
             Cancel => self.cancel(),
@@ -788,7 +888,10 @@ impl Run<'_> {
                         let names = (found.iter()).filter_map(|detection| {
                             name_in(&text[detection.range.clone()]).ok().flatten()
                         });
-                        self.world.documents[document].found.extend(names);
+                        let names: Vec<usize> = names.collect();
+                        let written = &mut self.world.documents[document];
+                        written.unnamed.retain(|name| !names.contains(name));
+                        written.found.extend(names);
                         view.update(self.cx, |view, cx| view.scan_finding(found, cx));
                     }
                 }
@@ -886,11 +989,7 @@ impl Run<'_> {
         self.settled = op.park || self.cx.has_pending_prompt();
         if self.settled {
             self.park();
-            // A delete asking again, a move's question: not here.
-            while self.cx.has_pending_prompt() {
-                self.cx.simulate_prompt_answer("Cancel");
-                self.park();
-            }
+            self.answer();
         }
         if let Some(before) = self.undoing.take().filter(|_| self.settled) {
             self.check_refused(&before)?;
@@ -959,12 +1058,15 @@ impl Run<'_> {
         // to the name's own people, or, with none, to someone.
         let same = self.same(document);
         let held = self.held();
-        let elsewhere: Vec<_> = (held.names.values().chain(held.unfiled.values()))
+        let elsewhere: Vec<NameRow> = (held.names.into_values())
+            .chain(held.unfiled.into_values())
+            .chain(self.world.own_unfiled.values().cloned())
             .flatten()
             .collect();
         for side in [from, into] {
             // One that came with a move for a name linked to it brought no
-            // wording: another table that holds its id says whose it is.
+            // wording: another table that holds its id, or a document's own
+            // from when it was Unfiled, says whose it is.
             let own = match names_of(side) {
                 own if own.is_empty() => (elsewhere.iter())
                     .filter(|row| row.id == side.id)
@@ -1076,6 +1178,7 @@ impl Run<'_> {
         }
         self.world.reached.renames += 1;
         if let Some(reply) = earlier {
+            self.refill(document);
             view.update_in(self.cx, |view, window, cx| {
                 view.fill_reply(&reply, window, cx)
             });
@@ -1091,6 +1194,8 @@ impl Run<'_> {
                 .find(|summary| summary.id == written.id.as_str())
                 .and_then(|summary| summary.project.clone())
         };
+        // A move that landed since brings its names first.
+        self.follow_places();
         let Some(project) = project_of(&self.world.documents[document]) else {
             return;
         };
@@ -1113,11 +1218,13 @@ impl Run<'_> {
             return;
         }
         identities.sort_by(|a, b| a.alias.cmp(&b.alias));
-        let target = identities[pick % identities.len()].clone();
+        // The list offers a group under the name it shows as, and Forget
+        // takes the names linked with it too (#1527 Decision 16).
+        let root = self.root_in(&rows, &identities[pick % identities.len()].id);
+        let Some(target) = rows.iter().find(|row| row.id == root) else {
+            return;
+        };
         let mut forgotten: BTreeSet<usize> = BTreeSet::new();
-        // Forget takes the names linked with it too (#1527 Decision 16): its
-        // whole group, through links either way.
-        let root = self.root_in(&rows, &target.id);
         for identity in &identities {
             if self.root_in(&rows, &identity.id) == root {
                 forgotten.extend(
@@ -1126,6 +1233,13 @@ impl Run<'_> {
                 );
             }
         }
+        // Surely those whose every name is of that group.
+        let apart: BTreeSet<usize> = (identities.iter())
+            .filter(|identity| self.root_in(&rows, &identity.id) != root)
+            .flat_map(|identity| &identity.originals)
+            .filter_map(|o| NAMES.iter().position(|(name, _)| name == o))
+            .collect();
+        let all: BTreeSet<usize> = forgotten.difference(&apart).copied().collect();
         // And in an open member, the names its review links with it, a
         // merge not yet in the Project's names.
         for member in 0..self.world.documents.len() {
@@ -1146,18 +1260,10 @@ impl Run<'_> {
             tabs.forget_project_group(&project, &target.id, cx)
         });
         self.world.reached.forgets += 1;
-        (self.world.forgotten_in.entry(project.clone()).or_default()).extend(&forgotten);
-        // Its members know those names no more, in their history too, until
-        // marked or found again.
+        (self.world.places).forget(&project, &all, &forgotten);
         for written in &mut self.world.documents {
             if project_of(written).as_ref() == Some(&project) {
                 written.forget(&forgotten);
-                // Marked again, each is a new name, which an Undo keeps.
-                for away in written.forgotten_away.values_mut() {
-                    away.retain(|name| !forgotten.contains(name));
-                }
-            } else {
-                (written.forgotten_away.entry(project.clone()).or_default()).extend(&forgotten);
             }
         }
     }
@@ -1441,6 +1547,13 @@ impl Run<'_> {
                         old.alias
                     ));
                 };
+                // One that only came forgotten was never held there: what
+                // brings it live brings its links (#1960).
+                let people = names_in(new);
+                let held = |person: &usize| self.world.places.ever(project, *person);
+                if old.originals.is_empty() && !people.is_empty() && !people.iter().any(held) {
+                    continue;
+                }
                 // A name of the same id takes the wordings brought that it
                 // lacks, appended: no number moves (names-moves.md,
                 // Admitting, Decision 61).
@@ -1724,7 +1837,7 @@ impl Run<'_> {
                 .entry(before)
                 .or_insert(written.marked.clone());
             written.marked.insert(name);
-            written.taken_back.remove(&name);
+            written.name(name);
             written.marked_at.insert(after, written.marked.clone());
         }
         Ok(())
@@ -1816,16 +1929,69 @@ impl Run<'_> {
         }
     }
 
-    /// The names that may not leave with `document`: its own, and those of
-    /// its Project's other documents.
-    /// The names `document`'s text must restore where it holds an alias of
-    /// them: those it knows and never forgot.
-    fn resolves(&mut self, document: usize) -> BTreeSet<usize> {
+    /// What `document`'s aliases must restore to: one of a name live where
+    /// it is, which it knows or knew when that was forgotten elsewhere, its
+    /// person; one of a name forgotten there, no one.
+    fn due(&mut self, document: usize) -> Due {
+        self.follow_shown();
         let mut known = self.known(document);
-        known.retain(|name| !self.world.documents[document].forgotten.contains(name));
-        known
+        let place = self.world.place_seen(document);
+        let written = &self.world.documents[document];
+        known.extend(&written.forgotten);
+        let slots = || written.names.iter().zip(&written.shown).enumerate();
+        let mut due = Due {
+            someone: [false; 6],
+            no_one: [false; 6],
+        };
+        for (at, (person, shown)) in slots() {
+            due.someone[at] =
+                known.contains(person) && self.world.places.restores(&place, *person, shown);
+            due.no_one[at] = self.world.places.dead(&place, *person, shown);
+        }
+        due
     }
 
+    /// Each document's slots and marks, seen where it was when the last
+    /// move landed.
+    fn follow_shown(&mut self) {
+        let vault = vault(&self.tabs, self.cx);
+        for document in 0..self.world.documents.len() {
+            let text = match self.view(document) {
+                Some(view) => self.text(&view),
+                None => String::new(),
+            };
+            let text = match text.is_empty() {
+                true => (vault.document(self.world.documents[document].id.as_str()))
+                    .map(|stored| stored.markdown)
+                    .unwrap_or_default(),
+                false => text,
+            };
+            let place = self.world.place_seen(document);
+            let World {
+                documents, places, ..
+            } = &mut *self.world;
+            let written = &mut documents[document];
+            let named: BTreeSet<usize> = (written.marked.union(&written.found))
+                .filter(|name| !written.unnamed.contains(name))
+                .copied()
+                .collect();
+            for person in named.difference(&written.named) {
+                places.mark(&place, *person);
+            }
+            written.named = named;
+            let Ok(slots) = slots_of(&text) else {
+                continue;
+            };
+            for (((_, slot), person), shown) in
+                (slots.iter().zip(written.names)).zip(&mut written.shown)
+            {
+                places.see(&place, person, shown, name_in(slot) == Ok(None));
+            }
+        }
+    }
+
+    /// The names that may not leave with `document`: its own, and those of
+    /// its Project's other documents.
     fn known(&mut self, document: usize) -> BTreeSet<usize> {
         let mut known = self.elsewhere(document);
         let written = &self.world.documents[document];
@@ -1894,6 +2060,25 @@ impl Run<'_> {
         self.world.boxes.insert(document, (tags, project));
     }
 
+    /// The Project that owns the reply in `document`'s box, if one does: the
+    /// box reads that Project's names, wherever the document is since
+    /// (names-replies.md).
+    fn box_owner(
+        &mut self,
+        document: usize,
+        reply: &str,
+    ) -> Result<Option<mdoc_vault::ReplyOwner>, String> {
+        let tag = tag_of(reply)?;
+        let project = (self.world.boxes.get(&document))
+            .filter(|(tags, _)| tags.contains(&tag))
+            .and_then(|(_, project)| project.clone());
+        let there = self.projects();
+        Ok(
+            (project.filter(|project| there.contains(project)))
+                .map(mdoc_vault::ReplyOwner::Project),
+        )
+    }
+
     /// The tags of the replies the Vault holds.
     fn stored_replies(&mut self) -> BTreeSet<usize> {
         let vault = vault(&self.tabs, self.cx);
@@ -1947,7 +2132,8 @@ impl Run<'_> {
     /// The names the other documents of `document`'s Project mark.
     fn elsewhere(&mut self, document: usize) -> BTreeSet<usize> {
         (self.members_besides(document).into_iter())
-            .flat_map(|other| self.world.documents[other].marked.clone())
+            .map(|other| &self.world.documents[other])
+            .flat_map(|other| other.marked.difference(&other.unnamed).copied())
             .collect()
     }
 
@@ -2009,6 +2195,7 @@ impl Run<'_> {
         let merges = self.pairs_at(document, &places);
         let holders = holders(&slots_of(&text).ok()?, &names, &merges).ok()?;
         let handed = self.world.documents[document].handed.clone();
+        let shown = self.world.documents[document].shown.clone();
         let project = self.place(document);
         (self.world.replies).push(Pasted {
             names,
@@ -2018,6 +2205,7 @@ impl Run<'_> {
             tokens,
             holders,
             handed,
+            shown,
         });
         Some(written_with(&format!("Reply {tag}"), &slots))
     }
@@ -2125,8 +2313,8 @@ impl Run<'_> {
             }
         }
         let restored = map.restore_in_place(copied).text;
-        let known = self.resolves(document);
-        check_restored(what, copied, &restored, &names, &same, &known)
+        let due = self.due(document);
+        check_restored(what, copied, &restored, &names, &same, &due)
     }
 
     /// The reply in `document`'s box, and what it restores to now.
@@ -2143,14 +2331,16 @@ impl Run<'_> {
     }
 
     /// A document that moved since the last check brings the merges in
-    /// force where it was, unless they came apart where it went; the Project
+    /// force where it was, less those that came apart where it went; the Project
     /// it left keeps them, a merge being a link in its names (#1527
     /// Decisions 15 and 21).
     fn follow_places(&mut self) {
+        self.follow_shown();
         let places: HashMap<String, Option<String>> = self.places().into_iter().collect();
         let notice =
             (self.cx).update(|_, cx| self.tabs.read(cx).notices.message().map(str::to_owned));
         let projects = self.projects();
+        let is_project = |place: &str| projects.iter().any(|project| project == place);
         if let Some((was, pairs, seen_notice)) = self.world.seen.take() {
             let apart = notice != seen_notice
                 && (notice.as_deref()).is_some_and(|n| n.contains("are apart here"));
@@ -2172,31 +2362,72 @@ impl Run<'_> {
                 }
                 // A move clears what an Undo took back (names-moves.md).
                 self.world.documents[d].taken_back.clear();
-                // It brings the names its new Project forgot as forgotten.
-                if let Some(Some(now)) = now {
-                    let written = &mut self.world.documents[d];
-                    let away = written.forgotten_away.remove(now).unwrap_or_default();
-                    if self.undid_move {
-                        written.forget(&away);
-                    }
+                // It brings its names: a question named each one forgotten
+                // where it goes, live where it was.
+                let key = |place: Option<&Option<String>>| {
+                    place.cloned().flatten().unwrap_or_else(|| id.clone())
+                };
+                let (from, to) = (key(before), key(now));
+                let World {
+                    documents,
+                    places: held,
+                    agreed,
+                    wrong_question,
+                    ..
+                } = &mut *self.world;
+                let written = &mut documents[d];
+                // What the question gives up there: each person it names who
+                // is forgotten there. One merged with them keeps their own
+                // words, so a question that names them asks wrongly.
+                let asked = landed(agreed, d, &to);
+                let told: BTreeSet<usize> = (asked.iter().copied())
+                    .filter(|p| held.forgot(&to, *p))
+                    .collect();
+                if let Some(p) = (asked.iter()).find(|p| !told.contains(*p)) {
+                    *wrong_question = Some(format!(
+                        "document {d} moved where {} is not forgotten, and a question named them",
+                        NAMES[*p].0
+                    ));
                 }
-                if let Some(gone) = now.and_then(|now| self.world.forgotten_in.get(now.as_ref()?)) {
-                    let written = &mut self.world.documents[d];
-                    let brought = written.names.iter().filter(|name| gone.contains(name));
-                    written.forgotten.extend(brought);
+                let due = held.moved(&from, &to, &written.names, &mut written.shown, |person| {
+                    told.contains(&person)
+                });
+                if let Some(person) = due.iter().find(|person| !told.contains(person)) {
+                    *wrong_question = Some(format!(
+                        "document {d} moved to where {} was forgotten, and nothing asked",
+                        NAMES[*person].0
+                    ));
                 }
+                // mdoc looks for names by itself in a Project a document
+                // joins, and keeps what it proposes there.
+                if now.is_some_and(Option::is_some) {
+                    held.perhaps(&to, &written.names);
+                }
+                self.world.gone.insert(d);
                 if let Some(Some(left)) = before {
                     (self.world.kept).extend(pairs.iter().map(|(a, b)| (left.clone(), *a, *b)));
                 }
-                if !apart {
-                    self.world.documents[d].carried.extend(pairs);
+                // Told they are apart: those the place it went holds apart.
+                if apart {
+                    let owner = match now.cloned().flatten() {
+                        Some(project) => mdoc_vault::Owner::Project(project),
+                        None => mdoc_vault::Owner::Document(id.clone()),
+                    };
+                    let rows = table_identities(&vault(&self.tabs, self.cx), owner);
+                    pairs.retain(|(a, b)| !held_apart(&rows, *a, *b));
                 }
+                self.world.documents[d].carried.extend(pairs);
             }
+        }
+        if self.settled && !self.writing() {
+            self.world.agreed.clear();
+            self.world.going.clear();
         }
         let pairs = (0..self.world.documents.len())
             .map(|d| self.pairs_at(d, &places))
             .collect();
         let vault = vault(&self.tabs, self.cx);
+        (self.world.places).keep(|place| places.contains_key(place) || is_project(place));
         for (id, place) in &places {
             if place.is_none() {
                 let owner = mdoc_vault::Owner::Document(id.clone());
@@ -2209,6 +2440,9 @@ impl Run<'_> {
     /// What must hold after every step.
     fn check(&mut self) -> Result<(), String> {
         self.follow_places();
+        if let Some(why) = self.world.wrong_question.take() {
+            return Err(why);
+        }
         // First, so a merge the Project took counts for the names below.
         self.check_merges()?;
         // Each reply's tokens by its tag, a box's until its saved reply's.
@@ -2233,14 +2467,14 @@ impl Run<'_> {
             let map = RestoreMap::from_names(identities);
             let what = format!("document {document}");
             let same = self.same(document);
-            let known = self.resolves(document);
+            let due = self.due(document);
             check_restored(
                 &what,
                 &text,
                 &map.restore_in_place(&text).text,
                 &names,
                 &same,
-                &known,
+                &due,
             )?;
             self.world.reached.aliases += usize::from(!map.is_empty());
             // A box moved since it was filled keeps the names it was
@@ -2248,8 +2482,9 @@ impl Run<'_> {
             // name (#1781).
             if let Some((reply, restored)) = self.boxed(document) {
                 self.world.reached.boxed += 1;
+                let owner = self.box_owner(document, &reply)?;
                 let tokens = self
-                    .check_reply(BOX, &reply, &restored, None)
+                    .check_reply(BOX, &reply, &restored, owner.as_ref())
                     .map_err(|why| format!("document {document}'s {why}"))?;
                 tokens_of.insert(tag_of(&reply)?, tokens);
             }
@@ -2348,8 +2583,8 @@ impl Run<'_> {
                     .text;
                 let truth = self.world.documents[document].names;
                 let same = self.same(document);
-                let known = self.resolves(document);
-                check_restored(&what, &text, &restored, &truth, &same, &known)?;
+                let due = self.due(document);
+                check_restored(&what, &text, &restored, &truth, &same, &due)?;
             }
         }
         Ok(())
@@ -2360,7 +2595,8 @@ impl Run<'_> {
     /// written during a merge gave the merged names one alias, which names
     /// one of them once the merge is undone (right by then), while a merge
     /// made since moves its other slots (right by now). `owner` is a saved
-    /// reply's; a reply box follows its document. Returns its tokens whose
+    /// reply's, or the Project's that owns a box's; any other box follows
+    /// its document. Returns its tokens whose
     /// person is known and undisputed, and how many of them restore no one.
     fn check_reply(
         &mut self,
@@ -2375,6 +2611,7 @@ impl Run<'_> {
             document,
             holders,
             handed,
+            shown,
             ..
         } = self.world.replies[tag_of(text)?].clone();
         // A saved reply lives where it was saved, not where its document is
@@ -2388,16 +2625,14 @@ impl Run<'_> {
             Some(mdoc_vault::ReplyOwner::Document(id)) => place_of(id),
             None => place_of(self.world.documents[document].id.as_str()),
         };
-        // For the count alone. The names forgotten where it restores, or
-        // while its document was a member: no one knows them there.
-        let forgotten: BTreeSet<usize> = (self.world.documents[document].forgotten.iter())
-            .chain(
-                (place.as_ref())
-                    .and_then(|place| self.world.forgotten_in.get(place))
-                    .into_iter()
-                    .flatten(),
-            )
-            .copied()
+        // Where it restores, as the record of names has it.
+        let names_at = place.clone().unwrap_or_else(|| match owner {
+            Some(mdoc_vault::ReplyOwner::Document(id)) => id.clone(),
+            _ => self.world.documents[document].id.to_string(),
+        });
+        // For the count alone: no one knows a name forgotten there.
+        let forgotten: BTreeSet<usize> = (0..NAMES.len())
+            .filter(|person| self.world.places.forgot(&names_at, *person))
             .collect();
         // And whom the other members' copies sent each alias for: one of
         // them may dispute it (#1818).
@@ -2409,7 +2644,17 @@ impl Run<'_> {
             .collect();
         let (mut known, mut no_one) = (0, 0);
         let ends = slots_of(restored)?;
-        for (((_, slot), (_, end)), truth) in slots_of(text)?.into_iter().zip(ends).zip(names) {
+        for ((((_, slot), (_, end)), truth), shown) in
+            (slots_of(text)?.into_iter().zip(ends).zip(names)).zip(&shown)
+        {
+            if shown.is_alias()
+                && name_in(end)? == Some(truth)
+                && self.world.places.dead(&names_at, truth, shown)
+            {
+                return Err(format!(
+                    "{what} names {end}, forgotten there: {text:?} restored to {restored:?}"
+                ));
+            }
             // An alias its document handed out before the reply was
             // written answers those copies (#1781): it means whom they all
             // sent it for, as merges join people now, or no one where they
@@ -2531,6 +2776,13 @@ fn held_apart(rows: &[NameRow], a: usize, b: usize) -> bool {
     !a.is_empty() && !b.is_empty() && a.is_disjoint(&b)
 }
 
+/// Which of [`NAMES`] `row` holds.
+fn names_in(row: &NameRow) -> Vec<usize> {
+    (row.originals.iter())
+        .filter_map(|o| NAMES.iter().position(|(name, _)| name == o))
+        .collect()
+}
+
 /// Which of [`NAMES`] `identity` holds.
 fn names_of(identity: &crate::names::Held) -> Vec<usize> {
     (identity.originals.iter())
@@ -2539,20 +2791,25 @@ fn names_of(identity: &crate::names::Held) -> Vec<usize> {
 }
 
 /// `restored`, made from `text`, names each slot's own person or one merged
-/// with them (`same`). A slot left an alias names no one, which passes only
-/// for a name not in `resolves`: one the place does not know (forgotten,
-/// never marked or found).
+/// with them (`same`), or no one, as `due` says: an alias of a name live
+/// where the text is must restore, one of a name forgotten there must not.
 fn check_restored(
     what: &str,
     text: &str,
     restored: &str,
     names: &[usize],
     same: &[usize; 6],
-    resolves: &BTreeSet<usize>,
+    due: &Due,
 ) -> Result<(), String> {
-    for ((_, slot), truth) in slots_of(restored)?.into_iter().zip(names) {
+    let slots = slots_of(text)?.into_iter().zip(slots_of(restored)?);
+    for (at, (((_, written), (_, slot)), truth)) in slots.zip(names).enumerate() {
         let name = name_in(slot)?;
-        if name.is_none() && resolves.contains(truth) {
+        if due.no_one[at] && name.is_some() && name_in(written)?.is_none() {
+            return Err(format!(
+                "{what} names {slot}, forgotten there: {text:?} restored to {restored:?}"
+            ));
+        }
+        if name.is_none() && due.someone[at] {
             return Err(format!(
                 "{what} leaves {slot} unrestored where {} stood: {text:?} restored to {restored:?}",
                 NAMES[*truth].0
@@ -2626,6 +2883,7 @@ fn run_in(
         finder,
         documents: Vec::new(),
         projects: Vec::new(),
+        called: BTreeMap::new(),
         replies: Vec::new(),
         reached: Reached::default(),
         merges: Vec::new(),
@@ -2633,7 +2891,12 @@ fn run_in(
         left_unfiled: BTreeMap::new(),
         own_unfiled: BTreeMap::new(),
         seen: None,
-        forgotten_in: BTreeMap::new(),
+        places: Places::default(),
+        agreed: Vec::new(),
+        going: BTreeSet::new(),
+        gone: BTreeSet::new(),
+        cancels: false,
+        wrong_question: None,
         boxes: HashMap::new(),
     };
     let mut session = Session::default();
@@ -2659,11 +2922,13 @@ fn run_in(
                     marked_at: HashMap::new(),
                     found: BTreeSet::new(),
                     taken_back: BTreeSet::new(),
+                    unnamed: BTreeSet::new(),
                     merged: BTreeSet::new(),
                     merged_at: HashMap::new(),
                     carried: BTreeSet::new(),
                     forgotten: BTreeSet::new(),
-                    forgotten_away: BTreeMap::new(),
+                    shown: Default::default(),
+                    named: BTreeSet::new(),
                     handed: Handed::new(),
                 });
             }
@@ -2675,7 +2940,6 @@ fn run_in(
             settled: true,
             ended: false,
             undoing: None,
-            undid_move: false,
         };
         this.park();
         this.follow_history();
@@ -3198,6 +3462,52 @@ fn a_delete_keeps_apart_what_a_members_own_table_holds_apart() {
     }
 }
 
+/// A fault in a move: document 2 goes to its first Project again, and
+/// nothing asks, though it was asked the time before.
+fn move_with_no_question(run: &mut Run) -> Result<(), String> {
+    let id = run.world.documents[2].id.clone();
+    let project = run.world.projects[0].clone();
+    let vault = vault(&run.tabs, run.cx);
+    let moved = vault
+        .move_document(&id.to_string(), Some(&project), &[])
+        .unwrap();
+    let mdoc_vault::Move::Asks(names) = moved else {
+        return Err("no question was due".into());
+    };
+    let agreed: Vec<_> = names.into_iter().map(|name| name.id).collect();
+    (vault.move_document(&id.to_string(), Some(&project), &agreed)).unwrap();
+    run.check()
+}
+
+/// A question is about one landing: with another document still unsaved, its
+/// answer excuses no later move that asks nothing.
+#[test]
+fn an_answer_excuses_no_later_move_that_asks_nothing() {
+    let ops = [
+        op(Mark, 2, 2, true),
+        op(Apply, 2, 0, true),
+        op(MoveNew, 0, 0, true),
+        op(Move, 1, 1, true),
+        op(Move, 2, 1, true),
+        op(Forget, 1, 0, true),
+        op(Scan, 1, 0, true),
+        op(Apply, 1, 0, true),
+        op(Move, 2, 0, true),
+        op(UndoMove, 2, 0, true),
+        op(UndoMove, 2, 0, true),
+    ];
+    assert!(run(2504000075, &ops).is_ok());
+    match run_then(2504000075, &ops, Some(move_with_no_question)) {
+        Err(Failure::Rule(why)) => assert!(
+            why.ends_with("moved to where Anna Petrova was forgotten, and nothing asked"),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+mod forgotten;
+use forgotten::{Agreed, Due, Places, Shown, landed};
 mod held_alias;
 mod merges;
 mod replies;

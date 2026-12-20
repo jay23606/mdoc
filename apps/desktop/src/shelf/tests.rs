@@ -11,8 +11,10 @@ fn identity(alias: &str, category: Category, originals: &[&str]) -> NameView {
         earlier: Vec::new(),
         category,
         wordings: (originals.iter().enumerate())
-            .map(|(n, o)| (n as u32, (*o).into()))
+            .map(|(n, o)| (n.to_string(), (*o).into()))
             .collect(),
+        held: Vec::new(),
+        corrected: Vec::new(),
         forgotten: false,
         merged_into: None,
     }

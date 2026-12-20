@@ -20,7 +20,7 @@ fn matter(vault: &Vault) -> (String, NameRef) {
     let door = vault.names(&Owner::Project(project.id.clone())).unwrap();
     door.new_name(Category::Person, &["Ann Lee"], None).unwrap();
     let ann = door.names().remove(0);
-    let wording = ann.wordings[0].0;
+    let wording = ann.wordings[0].0.clone();
     (
         project.id,
         NameRef {
@@ -213,7 +213,11 @@ fn a_members_reply_counts_no_more_once_it_leaves() {
         Readiness::NamesNotReplaced(1)
     );
     let other = common::new_project(&vault, "Other", &[]);
-    vault.move_document(&memo, Some(&other.id)).unwrap();
+    vault
+        .move_document(&memo, Some(&other.id), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let named = vault.reply(&reply.id).unwrap().tokens[0].name.clone();
     assert_eq!(named, Some(ann.name.clone()), "it still names her");
     assert_eq!(vault.readiness(&letter).unwrap(), Readiness::Ready);
@@ -352,7 +356,7 @@ fn unfiled(vault: &Vault, names: &[(Category, &str)]) -> (String, NameRef) {
         door.new_name(*category, &[wording], None).unwrap();
     }
     let ann = door.names().remove(0);
-    let wording = ann.wordings[0].0;
+    let wording = ann.wordings[0].0.clone();
     (
         id,
         NameRef {
@@ -472,7 +476,11 @@ fn filing_proposes_kept_mentions_again() {
     assert_eq!(vault.readiness(&letter).unwrap(), Readiness::Ready);
     let project = common::new_project(&vault, "Case", &[]).id;
 
-    vault.move_document(&letter, Some(&project)).unwrap();
+    vault
+        .move_document(&letter, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let filed = vault.document(&letter).unwrap();
     let review = filed.review.clone().unwrap();
     let start = filed.markdown.find("Ann Lee").unwrap();
@@ -485,7 +493,11 @@ fn filing_proposes_kept_mentions_again() {
     );
     assert_ne!(vault.readiness(&letter).unwrap(), Readiness::Ready);
 
-    vault.move_document(&letter, None).unwrap();
+    vault
+        .move_document(&letter, None, &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let back = vault.document(&letter).unwrap().review.unwrap();
     assert!(back.exclusions.iter().all(|exclusion| exclusion.silent));
 }
@@ -515,8 +527,6 @@ fn a_pending_proposal_elsewhere_does_not_block() {
         cues: None,
         managed: false,
         own: None,
-        seed: Some(ann.clone()),
-        automatic: false,
         every_mention: false,
         surname: false,
     };

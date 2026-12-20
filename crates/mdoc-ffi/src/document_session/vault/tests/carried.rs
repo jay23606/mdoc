@@ -3,7 +3,7 @@
 //! and the names list: a forgotten name never comes back, and a move
 //! changes no name its destination held.
 use super::*;
-use crate::vault::TableName;
+use crate::vault::{MoveAnswer, TableName};
 
 fn names(vault: &Vault, project: &str) -> Vec<TableName> {
     vault.project_names(project.into()).unwrap()
@@ -90,37 +90,154 @@ fn a_move_in_changes_no_name_the_destination_held() {
     );
     let (_, unfiled) = saved(&vault, None, "Bob Hart paid.", &["Bob Hart"], "Two");
     let before = names(&vault, &project.id);
-    (vault.move_document(unfiled.id, Some(project.id.clone()))).unwrap();
+    (vault.move_document(unfiled.id, Some(project.id.clone()), vec![]))
+        .unwrap()
+        .done()
+        .unwrap();
     let after = names(&vault, &project.id);
     assert_eq!(named(&after, "Ann Lee"), named(&before, "Ann Lee"));
     let bob = named(&after, "Bob Hart");
     assert_ne!(bob.alias, named(&after, "Ann Lee").alias);
 }
 
-/// #1527 Decision 60 (names-moves.md, Admitting): a
-/// live name moved back in, its id forgotten there, stays forgotten; it
-/// comes as a new name under a fresh id, with its wordings. Only a move's
-/// Undo brings it in forgotten.
+/// A live name moved back in where the user forgot it: the move asks,
+/// under the ids `agreed` takes, and it stays forgotten there with no
+/// wording; moved back out, the document reads as it did.
 #[test]
-fn a_forgotten_name_moved_back_in_stays_forgotten() {
+fn a_move_where_a_name_was_forgotten_asks_and_a_move_back_restores_it() {
     let scratch = Scratch::new();
     let vault = table_vault(&scratch);
-    let project = vault.create_project("Lease".into()).unwrap();
+    let project = vault.create_project("Lease".into()).unwrap().id;
     let text = "Ann Lee signed.";
-    saved(&vault, Some(&project.id), text, &["Ann Lee"], "One");
-    let (_, member) = saved(&vault, Some(&project.id), text, &["Ann Lee"], "Two");
-    vault.move_document(member.id.clone(), None).unwrap();
-    let ann = named(&names(&vault, &project.id), "Ann Lee").id.clone();
-    (vault.forget_name(project.id.clone(), ann.clone(), vec![ann.clone()])).unwrap();
-    (vault.move_document(member.id, Some(project.id.clone()))).unwrap();
-    let after = names(&vault, &project.id);
-    let forgotten = after.iter().find(|n| n.id == ann).unwrap();
-    assert!(forgotten.forgotten && forgotten.wordings.is_empty());
-    let holder = named(&after, "Ann Lee");
-    assert!(holder.id != ann && !holder.forgotten);
-    let mut aliases: Vec<_> = after.iter().map(|n| n.alias.as_str()).collect();
-    aliases.sort_unstable();
-    let count = aliases.len();
-    aliases.dedup();
-    assert_eq!(aliases.len(), count, "no alias names two ids");
+    let (_, member) = saved(&vault, Some(&project), text, &["Ann Lee"], "Two");
+    let id = member.id;
+    let out = |agreed| vault.move_document(id.clone(), None, agreed).unwrap();
+    out(vec![]).done().unwrap();
+    let ann = named(&names(&vault, &project), "Ann Lee").id.clone();
+    (vault.forget_name(project.clone(), ann.clone(), vec![ann.clone()])).unwrap();
+    let into = |agreed| {
+        let to = Some(project.clone());
+        vault.move_document(id.clone(), to, agreed).unwrap()
+    };
+    let before = vault.document(id.clone()).unwrap();
+    let MoveAnswer::Asks { names: asked } = into(vec![]) else {
+        panic!("it moved without asking");
+    };
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].text, "Ann Lee");
+    assert_eq!(vault.document(id.clone()).unwrap(), before);
+    let moved = into(vec![asked[0].id.clone()]).done().unwrap();
+    let after = names(&vault, &project);
+    assert!((after.iter()).all(|name| name.forgotten && name.wordings.is_empty()));
+    assert!(!reopened_knows(&vault, &id, "Ann Lee"));
+    (vault.undo_move(moved.undo, vec![]).unwrap())
+        .done()
+        .unwrap();
+    assert!(reopened_knows(&vault, &id, "Ann Lee"));
+}
+
+/// The move's question calls a forgotten name by its own words, not by one
+/// lent to it with one mention.
+#[test]
+fn the_question_names_the_forgotten_person_not_a_lent_word() {
+    let scratch = Scratch::new();
+    let vault = vault(&scratch);
+    let project = vault.create_project("Lease".into()).unwrap().id;
+    let text = "Alexander met Bob. Alexander left.";
+    let found = ["Alexander", "Bob"];
+    let (letter, stored) = saved(&vault, Some(&project), text, &found, "Letter");
+    let to = |project| {
+        vault
+            .move_document(stored.id.clone(), project, vec![])
+            .unwrap()
+    };
+    to(None).done().unwrap();
+    drop(letter);
+    let letter = reopened(&vault, &stored.id).0;
+    let people = in_order(&letter);
+    let same = ReviewAction::SameAs {
+        mention: people[2].id,
+        scope: crate::document_session::review::Scope::This,
+        target: people[1].identity.unwrap(),
+    };
+    letter.review(same).unwrap();
+    letter.save_into_vault(vault.clone()).unwrap();
+    let bob = named(&names(&vault, &project), "Bob").id.clone();
+    (vault.forget_name(project.clone(), bob.clone(), vec![bob])).unwrap();
+    let MoveAnswer::Asks { names: asked } = to(Some(project)) else {
+        panic!("it moved without asking");
+    };
+    let asked: Vec<_> = asked.iter().map(|name| name.text.as_str()).collect();
+    assert_eq!(asked, ["Bob"]);
+}
+
+/// A name merged with another, whose words were all the other's where it
+/// was, is asked about by them, not by its alias.
+#[test]
+fn the_question_names_a_merged_person_by_the_words_they_show() {
+    let scratch = Scratch::new();
+    let vault = vault(&scratch);
+    let project = |name: &str| vault.create_project(name.into()).unwrap().id;
+    let [lease, trust, claim] = ["Lease", "Trust", "Claim"].map(project);
+    let found = ["Bob", "Ann Lee"];
+    let (_, memo) = saved(&vault, Some(&lease), "Bob met Ann Lee.", &found, "Memo");
+    let (_, letter) = saved(&vault, None, "Ann Lee paid.", &["Ann Lee"], "Letter");
+    let to = |id: &str, project: Option<&String>| {
+        (vault.move_document(id.into(), project.cloned(), vec![])).unwrap()
+    };
+    to(&letter.id, Some(&lease)).done().unwrap();
+    to(&letter.id, Some(&trust)).done().unwrap();
+    let open = reopened(&vault, &letter.id).0;
+    open.save_into_vault(vault.clone()).unwrap();
+    drop(open);
+    // A late reply may still have either alias.
+    vault.text_for_ai(letter.id.clone()).unwrap();
+    to(&letter.id, None).done().unwrap();
+    to(&memo.id, Some(&claim)).done().unwrap();
+    let ann = named(&names(&vault, &claim), "Ann Lee").id.clone();
+    (vault.forget_name(claim.clone(), ann.clone(), vec![ann])).unwrap();
+    let MoveAnswer::Asks { names: asked } = to(&letter.id, Some(&claim)) else {
+        panic!("it moved without asking");
+    };
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|name| name.text == "Ann Lee"), "{asked:?}");
+}
+
+/// #1984: a mention given a New alias while still proposed, its document
+/// moved to another Project, which knows Bob or not: its name there holds
+/// its wording, and it replaces and saves, after a reopen too.
+#[test]
+fn a_new_alias_on_a_proposal_saves_after_a_move() {
+    for known in [false, true] {
+        let case = format!("known {known}");
+        let scratch = Scratch::new();
+        let vault = vault(&scratch);
+        let project = vault.create_project("Lease".into()).unwrap().id;
+        let letter = session("Ann met Bob and Cy. Ann left.", "Letter");
+        letter.join_project(vault.clone(), project).unwrap();
+        propose(&letter, &["Ann", "Bob", "Cy"]);
+        let other = vault.create_project("Other".into()).unwrap().id;
+        if known {
+            let found = ["Zoe", "Bob"];
+            saved(&vault, Some(&other), "Zoe met Bob.", &found, "There");
+        }
+        let id = letter.save_into_vault(vault.clone()).unwrap().id;
+        let last = in_order(&letter)[3].id;
+        (letter.review(ReviewAction::NewAlias { mention: last })).unwrap();
+        let own = in_order(&letter)[3].alias.clone().unwrap();
+        letter.save_into_vault(vault.clone()).unwrap();
+        (vault.move_document(id.clone(), Some(other.clone()), vec![]))
+            .unwrap()
+            .done()
+            .unwrap();
+        let there = names(&vault, &other);
+        let moved = there.iter().find(|n| n.alias == own).expect(&case);
+        assert_eq!(moved.wordings, ["Ann"], "{case}");
+        let (letter, _) = reopened(&vault, &id);
+        let view = letter.replace_all().unwrap();
+        assert!(!view.text.contains("Ann"), "{case}: {}", view.text);
+        letter.save_into_vault(vault.clone()).expect(&case);
+        assert_eq!(in_order(&letter)[3].alias, Some(own), "{case}");
+        assert_eq!(reopened(&vault, &id).1.text, view.text, "{case}");
+    }
 }

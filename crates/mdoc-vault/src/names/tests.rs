@@ -4,7 +4,10 @@ use crate::{
     DocumentOrigin, NewDocument, NewProject, ProjectDocuments, SourceKind, Vault,
     manifest::names_path,
 };
-use mdoc_pii::names::NameStepKind;
+use mdoc_pii::{
+    Category,
+    names::{Decision, NameRef, NameStepKind, Named, Names},
+};
 
 const KEY: [u8; 32] = [7; 32];
 
@@ -150,7 +153,7 @@ fn forget_erases_the_group_and_keeps_its_aliases() {
     assert_eq!(door.shown(&b).unwrap().id, b);
     assert_eq!(door.alias_holder("PERSON_2").as_ref(), Some(&b));
     assert_eq!(
-        door.add_wording(&a, "Ann"),
+        door.add_wording(&a, "Ann", mdoc_pii::names::How::Found),
         Err(NameError::Forgotten(a.clone()))
     );
     // Its wording names a new name now.
@@ -207,37 +210,59 @@ fn forget_refuses_a_group_changed_since_it_was_seen() {
     assert!(!names.name(&d).unwrap().forgotten);
 }
 
-/// #1717: Adjust Words' narrowing erases the old wording; its Undo puts
-/// the text back in the same slot, and Redo erases it again.
+/// #1717: a corrected wording stands for the one it was corrected to; its
+/// Undo puts the text back under the same id, and Redo corrects it again.
 #[test]
-fn an_erased_wording_comes_back_by_undo_alone() {
+fn a_corrected_wording_comes_back_by_undo_alone() {
     let door = MemoryNames::new();
     let a = named(&*door, Category::Person, "Mr Ann Lee");
-    door.add_wording(&a, "Ann Lee").unwrap();
-    let mut erased = door.erase_wording(&a, "Mr Ann Lee").unwrap();
-    let text = "Mr Ann Lee".to_string();
-    assert_eq!(
-        erased.kind,
-        NameStepKind::Erase {
-            name: a.clone(),
-            wording: 0,
-            text: text.clone()
-        }
-    );
+    let [was, now] = ["Mr Ann Lee", "Ann Lee"].map(|text| {
+        door.add_wording(&a, text, mdoc_pii::names::How::Found)
+            .unwrap()
+            .0
+            .wording
+    });
+    let mut step = door.correct_wording(&a, "Mr Ann Lee", "Ann Lee").unwrap();
     assert_eq!(wordings(&*door, &a), ["Ann Lee"]);
-    // A name keeps one wording; one it does not hold is no erasure.
-    assert_eq!(door.erase_wording(&a, "Ann Lee"), Err(NameError::NoWording));
-    assert_eq!(door.erase_wording(&a, "Ms Lee"), Err(NameError::Changed));
-    door.undo(&mut erased).unwrap();
+    let reads = || door.name(&a).unwrap().text(&was).unwrap().to_string();
+    assert_eq!(reads(), "Ann Lee");
+    // Both are wordings the name holds, and two of them.
+    for (from, to) in [
+        ("Ann Lee", "Ms Lee"),
+        ("Ms Lee", "Ann Lee"),
+        ("Ann Lee", "Ann Lee"),
+    ] {
+        assert_eq!(door.correct_wording(&a, from, to), Err(NameError::Changed));
+    }
+    door.undo(&mut step).unwrap();
     assert_eq!(wordings(&*door, &a), ["Mr Ann Lee", "Ann Lee"]);
-    assert_eq!(door.add_wording(&a, "Mr Ann Lee").unwrap().wording, 0);
-    door.redo(&mut erased).unwrap();
+    assert_eq!(
+        door.add_wording(&a, "Mr Ann Lee", mdoc_pii::names::How::Found)
+            .unwrap()
+            .0
+            .wording,
+        was
+    );
+    door.redo(&mut step).unwrap();
     assert_eq!(wordings(&*door, &a), ["Ann Lee"]);
+    // Corrected again, it stands for the last.
+    door.add_wording(&a, "Ann", mdoc_pii::names::How::Found)
+        .unwrap();
+    let mut last = door.correct_wording(&a, "Ann Lee", "Ann").unwrap();
+    assert_eq!(reads(), "Ann");
+    door.undo(&mut last).unwrap();
+    assert_eq!(
+        door.add_wording(&a, "Ann Lee", mdoc_pii::names::How::Found)
+            .unwrap()
+            .0
+            .wording,
+        now
+    );
     // Another change of the name blocks it, as any step's.
     door.rename(&a, "Ann").unwrap();
-    assert_eq!(door.undo(&mut erased.clone()), Err(NameError::Changed));
+    assert_eq!(door.undo(&mut step.clone()), Err(NameError::Changed));
     door.forget(&a).unwrap();
-    assert_eq!(door.undo(&mut erased), Err(NameError::Forgotten(a)));
+    assert_eq!(door.undo(&mut step), Err(NameError::Forgotten(a)));
 }
 
 #[test]
@@ -251,7 +276,13 @@ fn undo_of_unmerge_and_category_puts_them_back() {
         unmerged.kind,
         NameStepKind::Unmerge {
             name: b.clone(),
-            from: a.clone()
+            from: a.clone(),
+            decided: Decision {
+                wordings: [&b, &a]
+                    .map(|id| door.name(id).unwrap().wordings[0].0.clone())
+                    .to_vec(),
+                here: true,
+            },
         }
     );
     door.undo(&mut unmerged).unwrap();
@@ -461,7 +492,11 @@ fn a_stale_review_door_changes_no_table() {
             "Cy",
         );
         let mut step = review.rename(&ann, "Client").unwrap();
-        vault.move_document(doc, to.map(String::as_str)).unwrap();
+        vault
+            .move_document(doc, to.map(String::as_str), &[])
+            .unwrap()
+            .done()
+            .unwrap();
         let ids = [project.as_str(), other.as_str(), unfiled.as_str()];
         let before = stored(&root, &ids);
         assert_eq!(

@@ -20,15 +20,17 @@ pub(super) enum Mapping {
     Category(u64, Category),
     Owner(u64, Option<u64>),
     Merge(u64, u64),
-    AssignVariant(u64, u64),
     AssignCandidate(u64, Range<usize>, Option<u64>),
-    AssignApplied(u64, Option<u64>, bool),
+    AssignApplied(u64, Option<u64>),
     Scoped {
         identity: u64,
         ranges: Vec<Range<usize>>,
         target: Option<u64>,
         alias: Option<String>,
         category: Option<Category>,
+        /// On one mention: it decides nothing for another, also when it is
+        /// the only one.
+        one: bool,
     },
 }
 
@@ -102,7 +104,7 @@ impl ReviewText {
             At::Proposed { variant, .. } => {
                 Some(Mapping::AssignCandidate(*variant, range.clone(), target))
             }
-            At::Replaced { id, .. } => Some(Mapping::AssignApplied(*id, target, false)),
+            At::Replaced { id, .. } => Some(Mapping::AssignApplied(*id, target)),
             At::Kept { .. } => None,
         }
     }
@@ -168,6 +170,7 @@ impl ReviewText {
             target: None,
             alias: Some(value.clone()),
             category: None,
+            one: scope == Scope::This,
         };
         let step = self.mention_step(super::StepKind::Rename, value, &range, id);
         self.step(step, |document, _| document.change_mapping(action))
@@ -206,6 +209,7 @@ impl ReviewText {
                 target: None,
                 alias: None,
                 category: Some(category),
+                one: scope == Scope::This,
             }
         };
         let step = self.mention_step(super::StepKind::Category, category.label(), &range, id);
@@ -341,18 +345,21 @@ impl ReviewText {
     pub(super) fn change_mapping(&mut self, action: Mapping) -> Result<(), CoreError> {
         let source = self.text.clone();
         let old = self.review.identity_snapshot();
-        let MappingChange { plans, assignments } =
-            match self.prepare_mapping_change(&action, &source) {
-                Ok(change) => change,
-                Err(error) => {
-                    // A refusal that changed nothing leaves the document
-                    // as it was, its revision included.
-                    if !Arc::ptr_eq(&old, &self.review.identity_snapshot()) {
-                        self.review.restore_identity_snapshot(old);
-                    }
-                    return Err(CoreError::review(error));
+        let prepared = self.prepare_mapping_change(&action, &source);
+        let MappingChange { plans, assignments } = match prepared.and_then(|change| {
+            self.review.give_moved(&change.plans, &change.assignments)?;
+            Ok(change)
+        }) {
+            Ok(change) => change,
+            Err(error) => {
+                // A refusal that changed nothing leaves the document
+                // as it was, its revision included.
+                if !Arc::ptr_eq(&old, &self.review.identity_snapshot()) {
+                    self.review.restore_identity_snapshot(old);
                 }
-            };
+                return Err(CoreError::review(error));
+            }
+        };
         // Re-choosing what is already so changes nothing: no undo step. An
         // applied mention always gets a plan, so a plan that rewrites it to
         // its own alias, category and identity counts as nothing too.
@@ -411,6 +418,7 @@ impl ReviewText {
                 target,
                 ref alias,
                 category,
+                one,
             } => {
                 let ranges: HashSet<_> = ranges.iter().map(|r| (r.start, r.end)).collect();
                 let current = review
@@ -439,7 +447,7 @@ impl ReviewText {
                     review.recategorize_identity(target, category)?;
                 }
                 if let Some(alias) = alias {
-                    review.rename_identity(target, alias)?;
+                    review.rename_mentions(target, alias, one)?;
                 }
                 for c in review.candidates() {
                     if ranges.contains(&(c.range.start, c.range.end))
@@ -450,7 +458,11 @@ impl ReviewText {
                         {
                             return Err("Candidate changed. Review it again.".into());
                         }
-                        assignments.push((c.range.clone(), target));
+                        // One that stays the name it shows as keeps its own
+                        // (#1980): a pin would give it the group's.
+                        if target != identity {
+                            assignments.push((c.range.clone(), target));
+                        }
                     }
                 }
                 for a in review.applied() {
@@ -473,32 +485,6 @@ impl ReviewText {
             Mapping::Merge(from, target) => {
                 review.merge_identity(from, target)?;
                 identities.insert(from, target);
-                assignments.extend(
-                    review
-                        .assignments()
-                        .iter()
-                        .filter(|a| a.identity == from)
-                        .map(|a| (a.range.clone(), target)),
-                );
-            }
-            Mapping::AssignVariant(group, target) => {
-                let original = review
-                    .variant(group)
-                    .ok_or("Variant is no longer available.")?
-                    .original
-                    .clone();
-                review.assign_variant(group, target)?;
-                for a in review.applied() {
-                    if a.step.original() == original.as_ref() {
-                        applied.insert(a.id, target);
-                    }
-                }
-                let ranges = review
-                    .variant(group)
-                    .ok_or("Variant is no longer available.")?
-                    .mentions
-                    .clone();
-                assignments.extend(ranges.into_iter().map(|range| (range, target)));
             }
             Mapping::AssignCandidate(group, ref range, target) => {
                 if !review.variant(group).is_some_and(|g| {
@@ -522,7 +508,7 @@ impl ReviewText {
                     .ok_or("Identity is no longer available.")?;
                 assignments.push((range.clone(), target));
             }
-            Mapping::AssignApplied(id, target, all) => {
+            Mapping::AssignApplied(id, target) => {
                 let selected = review
                     .applied_occurrence(id)
                     .ok_or("Replacement is no longer available.")?
@@ -537,16 +523,6 @@ impl ReviewText {
                 review
                     .identity(target)
                     .ok_or("Identity is no longer available.")?;
-                if all {
-                    let group = review
-                        .variants()
-                        .iter()
-                        .find(|g| g.original.as_ref() == selected.step.original())
-                        .map(|g| g.id)
-                        .ok_or("Original variant is no longer available.")?;
-                    return self
-                        .prepare_mapping_change(&Mapping::AssignVariant(group, target), source);
-                }
                 applied.insert(id, target);
             }
         }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::names::{NameError, Names};
+use crate::names::{How, NameError, Names};
 
 /// A name as a door gives it, under an id of its own: `alias` custom
 /// unless generated, `wordings` numbered from 0 (tests).
@@ -13,11 +13,21 @@ pub(crate) fn view(alias: &str, category: Category, wordings: &[&str]) -> crate:
         earlier: Vec::new(),
         category,
         wordings: (wordings.iter().enumerate())
-            .map(|(n, w)| (n as u32, Arc::from(*w)))
+            .map(|(n, w)| (n.to_string(), Arc::from(*w)))
             .collect(),
+        held: Vec::new(),
+        corrected: Vec::new(),
         forgotten: false,
         merged_into: None,
     }
+}
+
+/// The mention at `range` is `identity`'s, as the user's Same as on it.
+pub(crate) fn pin(review: &mut Review, range: Range<usize>, identity: u64) {
+    review
+        .give_moved(&[], &[(range.clone(), identity)])
+        .unwrap();
+    review.commit_assignment(0, range, identity);
 }
 
 /// `review`'s identities as [`Review::names_here`] gives them (tests).
@@ -39,8 +49,10 @@ pub(crate) fn views_of(here: &[crate::restore::Here]) -> Vec<crate::names::NameV
             earlier: here.previous.clone(),
             category: here.category,
             wordings: (here.originals.iter().enumerate())
-                .map(|(n, w)| (n as u32, w.clone()))
+                .map(|(n, w)| (n.to_string(), w.clone()))
                 .collect(),
+            held: Vec::new(),
+            corrected: Vec::new(),
             forgotten: false,
             merged_into: None,
         })
@@ -59,13 +71,6 @@ pub(crate) fn seeded(
         local.put(names);
     }
     review.seed_proposing(names, source).0
-}
-
-/// The identity of `review` with alias `alias`, alive or not (tests).
-pub(crate) fn called(review: &Review, alias: &str) -> Option<u64> {
-    (review.identities.ids())
-        .filter(|id| review.identity(*id).is_some_and(|i| i.alias == alias))
-        .max()
 }
 
 /// Its door forgets `key` and `review` follows (tests): what a Forget on
@@ -136,7 +141,7 @@ fn forgetting_an_identity_preserves_another_homonyms_assigned_mention() {
     let group = review.add_manual(source, 0..3, Category::Person).unwrap();
     let first = review.variant_identity(group).unwrap();
     let second = review.new_identity(Category::Person);
-    review.commit_assignment(0, 8..11, second);
+    pin(&mut review, 8..11, second);
     let before = review.identity_snapshot();
     review.forget_identity(first);
     assert!(review.identity(first).is_none());
@@ -149,24 +154,6 @@ fn forgetting_an_identity_preserves_another_homonyms_assigned_mention() {
     assert_eq!(review.active_identities(), [second]);
 }
 
-#[test]
-fn forgetting_a_project_identity_also_scrubs_a_pending_document_rename() {
-    let mut review = Review::default();
-    let group = review.add_manual("Ann", 0..3, Category::Person).unwrap();
-    let id = review.variant_identity(group).unwrap();
-    let key = review.identity(id).unwrap().key.clone();
-    let initial = review.identity_snapshot();
-    review.rename_identity(id, "CLIENT").unwrap();
-    review.commit_identity_snapshot(0, 1, initial);
-    let previous = review.identity_snapshot();
-    // The page can open before the document's debounced save reaches the
-    // Project.
-    review.rename_identity(id, "BUYER").unwrap();
-    review.commit_identity_snapshot(1, 2, previous);
-    forget_in_door(&mut review, &key);
-    assert!(review.identity(id).is_none());
-    assert!(crate::tests::here(&review).is_empty());
-}
 /// Property test seed 431: an alias a name merged away still holds, as its
 /// own or as an earlier one, is never another name's by a rename: one alias
 /// would name two ids.
@@ -204,7 +191,7 @@ fn kept_homonyms_retain_each_occurrences_assigned_identity() {
     let variant = review.add_manual(source, 0..3, Category::Person).unwrap();
     let first = review.variant_identity(variant).unwrap();
     let second = review.new_identity(Category::Person);
-    review.commit_assignment(0, 4..7, second);
+    pin(&mut review, 4..7, second);
     review.keep(variant, Some(4..7));
     review.keep_mentions([(variant, 0..3), (variant, 8..11)]);
     let kept = review.kept_mentions();
@@ -3220,8 +3207,8 @@ fn a_whole_name_takes_in_a_model_part_of_it() {
     assert_eq!(found, ["Брюн", "Лидией Игоревной", "Лидия Игоревна Брюн"]);
 }
 
-/// Review of #391: a whole name never takes in a surname the user moved to
-/// another person or kept at one place, there or anywhere it repeats.
+/// Review of #391: a whole name never takes in a surname the user kept at
+/// one place.
 #[test]
 fn a_whole_name_leaves_the_users_decisions_on_its_parts() {
     let source = "Нотариус: Лидия Игоревна Брюн. Удостоверено Лидией Игоревной Брюн. \
@@ -3248,19 +3235,6 @@ fn a_whole_name_leaves_the_users_decisions_on_its_parts() {
             .unwrap();
         review
     };
-    // Moved to another person: the surname stays theirs.
-    let review = scan(&|review, surname| {
-        let other = review.new_identity(Category::Person);
-        review.assign_variant(surname, other).unwrap();
-    });
-    assert!(
-        review
-            .variants()
-            .iter()
-            .all(|v| v.original.as_ref() != "Лидией Игоревной Брюн")
-    );
-    let surname = proposed(&review, "Брюн");
-    assert!(surname.mentions.contains(&second));
     // Kept at one place: nothing proposed crosses it.
     let review = scan(&|review, surname| review.keep(surname, Some(second.clone())));
     assert!(review.candidates().iter().all(|c| {
@@ -4234,7 +4208,7 @@ fn the_index_reads_its_names_wordings_from_the_door() {
     let mut review = Review::default();
     names.attach(&mut review);
     crate::tests::seeded(&mut review, &[ann], source);
-    names.add_wording(&key, "Ann").unwrap();
+    names.add_wording(&key, "Ann", How::Found).unwrap();
     names.attach(&mut review);
     let group = (review.add_manual(source, 0..3, Category::Person)).unwrap();
     let identity = review
@@ -4487,6 +4461,15 @@ impl Names for Refusing {
     fn next_alias(&self, category: Category) -> Option<String> {
         self.0.next_alias(category)
     }
+    fn held(&self, category: Category, wording: &str) -> Option<crate::names::Named> {
+        self.0.held(category, wording)
+    }
+    fn chosen(&self, category: Category, wording: &str) -> Option<crate::names::NameRef> {
+        self.0.chosen(category, wording)
+    }
+    fn movable(&self, name: &str, wording: &str) -> bool {
+        self.0.movable(name, wording)
+    }
     fn name_wordings(
         &self,
         asked: &[(Category, &str)],
@@ -4494,9 +4477,31 @@ impl Names for Refusing {
         self.refuses("name_wordings")?;
         self.0.name_wordings(asked)
     }
-    fn add_wording(&self, name: &str, wording: &str) -> Result<crate::names::NameRef, NameError> {
+    fn held_besides(
+        &self,
+        category: Category,
+        wording: &str,
+        apart: &[crate::names::NameId],
+    ) -> Option<crate::names::NameRef> {
+        self.0.held_besides(category, wording, apart)
+    }
+    fn add_wording(
+        &self,
+        name: &str,
+        wording: &str,
+        how: How<'_>,
+    ) -> Result<(crate::names::NameRef, crate::names::NameStep), NameError> {
         self.refuses("add_wording")?;
-        self.0.add_wording(name, wording)
+        self.0.add_wording(name, wording, how)
+    }
+    fn give_name(
+        &self,
+        category: Category,
+        wording: &str,
+        alias: Option<&str>,
+    ) -> Result<crate::names::NameRef, NameError> {
+        self.refuses("new_name")?;
+        self.0.give_name(category, wording, alias)
     }
     fn new_name(
         &self,
@@ -4511,6 +4516,25 @@ impl Names for Refusing {
         self.refuses("rename")?;
         self.0.rename(name, alias)
     }
+    fn rename_one(&self, name: &str, alias: &str) -> Result<crate::names::NameStep, NameError> {
+        self.refuses("rename")?;
+        self.0.rename_one(name, alias)
+    }
+    fn leave_wording(
+        &self,
+        name: &str,
+        wording: &str,
+    ) -> Result<crate::names::NameStep, NameError> {
+        self.0.leave_wording(name, wording)
+    }
+    fn choose_wording(
+        &self,
+        name: &str,
+        wording: &str,
+        from: &[crate::names::NameId],
+    ) -> Result<crate::names::NameStep, NameError> {
+        self.0.choose_wording(name, wording, from)
+    }
     fn set_category(&self, name: &str, to: Category) -> Result<crate::names::NameStep, NameError> {
         self.0.set_category(name, to)
     }
@@ -4523,13 +4547,14 @@ impl Names for Refusing {
     fn forget(&self, name: &str) -> Result<(), NameError> {
         self.0.forget(name)
     }
-    fn erase_wording(
+    fn correct_wording(
         &self,
         name: &str,
-        wording: &str,
+        from: &str,
+        to: &str,
     ) -> Result<crate::names::NameStep, NameError> {
-        self.refuses("erase_wording")?;
-        self.0.erase_wording(name, wording)
+        self.refuses("correct_wording")?;
+        self.0.correct_wording(name, from, to)
     }
     fn undo(&self, step: &mut crate::names::NameStep) -> Result<(), NameError> {
         self.0.undo(step)
@@ -4603,7 +4628,7 @@ fn a_scan_never_picks_one_of_two_holders_from_its_index() {
         .unwrap();
     let corp = one.variant_identity(one.variants()[0].id).unwrap();
     let key = one.identity(corp).unwrap().key.clone();
-    door.add_wording(&key, "Acme").unwrap();
+    door.add_wording(&key, "Acme", How::Found).unwrap();
     door.new_name(Category::Organization, &["Acme"], None)
         .unwrap();
     one.refresh(source);
@@ -4705,7 +4730,10 @@ fn a_mark_or_a_scan_its_door_refuses_names_nothing() {
         .unwrap()
         .key)
         .clone();
-    review.names().add_wording(&key, "Anna Lee").unwrap();
+    review
+        .names()
+        .add_wording(&key, "Anna Lee", How::Found)
+        .unwrap();
     review.refresh(source);
     let before = review.variants().len();
     review.set_names(Arc::new(Refusing(review.names(), &["add_wording"])));
@@ -4734,7 +4762,7 @@ fn a_wording_of_a_name_forgotten_since_is_named_anew() {
     let ann = review.variant_identity(ann).unwrap();
     let key = review.identity(ann).unwrap().key.clone();
     let door = review.names();
-    door.add_wording(&key, "Anna Lee").unwrap();
+    door.add_wording(&key, "Anna Lee", How::Found).unwrap();
     review.refresh(source);
     door.forget(&key).unwrap();
     let anna = review.add_manual(source, 12..20, Category::Person).unwrap();
@@ -4748,71 +4776,6 @@ fn a_wording_of_a_name_forgotten_since_is_named_anew() {
     );
 }
 
-/// Two Project names that hold `wording`: a wording neither names.
-fn two_holders(wording: &str, category: Category) -> Vec<crate::names::NameView> {
-    ["a", "b"]
-        .into_iter()
-        .enumerate()
-        .map(|(n, id)| crate::names::NameView {
-            id: id.into(),
-            alias: format!("{}_{}", category.token(), n + 7),
-            custom: false,
-            earlier: Vec::new(),
-            category,
-            wordings: vec![(0, wording.into())],
-            forgotten: false,
-            merged_into: None,
-        })
-        .collect()
-}
-
-/// Every identity `review` holds is a name its door knows: none minted here.
-fn all_in_the_door(review: &Review) -> bool {
-    let door = review.names();
-    (review.active_identities().into_iter())
-        .filter_map(|id| review.identity(id))
-        .all(|i| door.name(&i.key).is_some())
-}
-
-/// #1645, item 7: a Keep proposed again for a wording two Project names
-/// hold (`repropose_kept`) stays kept when its door refuses it a name of
-/// its own: no name is made here instead.
-#[test]
-fn a_keep_its_door_refuses_a_name_stays_kept() {
-    let source = "Acme signed.";
-    let mut review = Review::default();
-    review.refresh(source);
-    let acme = review
-        .add_manual(source, 0..4, Category::Organization)
-        .unwrap();
-    review.keep(acme, None);
-    review.refresh(source);
-    review.set_names(Arc::new(Refusing(review.names(), &["new_name"])));
-    review.repropose_kept(&two_holders("Acme", Category::Organization), 1);
-    assert!(review.variant(acme).unwrap().kept);
-    assert!(all_in_the_door(&review));
-}
-
-/// `repropose_kept` takes its holders as its door gives them (#1624): a
-/// Keep of a wording one Project name holds is proposed again as that
-/// name's.
-#[test]
-fn a_keep_reproposed_from_names_is_that_names() {
-    let source = "Acme signed.";
-    let mut review = Review::default();
-    review.refresh(source);
-    let acme = review
-        .add_manual(source, 0..4, Category::Organization)
-        .unwrap();
-    let identity = review.variant_identity(acme).unwrap();
-    review.keep(acme, None);
-    review.refresh(source);
-    let views = review.names().names();
-    assert_eq!(review.repropose_kept(&views, 1), 1);
-    assert!(!review.variant(acme).unwrap().kept);
-    assert_eq!(review.variant_identity(acme), Some(identity));
-}
-
 /// #1662's review, missed requirement 1: Fix the words whose new wording
 /// its store refuses (`Store`) leaves the review as it was: the error comes
 /// back, the old wording's Keep stays, and no proposal of the new one.
@@ -4824,7 +4787,6 @@ fn fixed_words_its_store_refuses_leave_the_review_as_it_was() {
     let group = (review.add_manual(source, 0..13, Category::Organization)).unwrap();
     review.keep(group, Some(22..35));
     review.refresh(source);
-    let identity = review.variant_identity(group);
     let kept = review.kept_mentions();
     let variants = review.variants().len();
     review.set_names(Arc::new(Refusing(
@@ -4832,7 +4794,7 @@ fn fixed_words_its_store_refuses_leave_the_review_as_it_was() {
         &["add_wording", "new_name"],
     )));
     let change = crate::fix_words::WordsChange::new(source, &(0..13), &(0..4));
-    let fixed = review.fix_words(source, &change, identity, Category::Organization, true);
+    let fixed = review.fix_words(source, &change, &(0..13), &[], Category::Organization, true);
     assert_eq!(fixed, Err(NameError::Store("read-only".into()).to_string()));
     assert_eq!(review.kept_mentions(), kept);
     assert_eq!(review.variants().len(), variants);
@@ -4844,11 +4806,11 @@ fn fixed_words_its_store_refuses_leave_the_review_as_it_was() {
     );
 }
 
-/// #1717: a narrowing erases the old wording from the name; putting the
-/// policy back from before, as a host's Undo does, puts it back in its slot,
-/// and a door that refuses the erasure leaves the review as it was.
+/// #1717: a narrowing corrects the old wording in the name; putting the
+/// policy back from before, as a host's Undo does, puts its text back, and a
+/// door that refuses the correction leaves the review as it was.
 #[test]
-fn a_narrowing_erases_the_old_wording_until_undone() {
+fn a_narrowing_corrects_the_old_wording_until_undone() {
     let wordings = |review: &Review, key: &str| -> Vec<String> {
         (review.names().name(key).unwrap().wordings.iter())
             .map(|(_, wording)| wording.to_string())
@@ -4862,12 +4824,12 @@ fn a_narrowing_erases_the_old_wording_until_undone() {
         let identity = review.variant_identity(group);
         let key = review.identity(identity.unwrap()).unwrap().key.clone();
         if refused {
-            review.set_names(Arc::new(Refusing(review.names(), &["erase_wording"])));
+            review.set_names(Arc::new(Refusing(review.names(), &["correct_wording"])));
         }
         let before = review.identity_snapshot();
         let variants = review.variants().len();
         let change = crate::fix_words::WordsChange::new(source, &(0..10), &(3..10));
-        let fixed = review.fix_words(source, &change, identity, Category::Person, true);
+        let fixed = review.fix_words(source, &change, &(0..10), &[], Category::Person, true);
         if refused {
             assert_eq!(fixed, Err(NameError::Store("read-only".into()).to_string()));
             assert_eq!(review.variants().len(), variants);
@@ -4878,7 +4840,7 @@ fn a_narrowing_erases_the_old_wording_until_undone() {
         assert_eq!(wordings(&review, &key), ["Ann Lee"]);
         review.restore_identity_snapshot(before);
         // The new words stay a wording of the name, as an added wording
-        // does; the old one is back in its own slot.
+        // does; the old one is back in its own place.
         assert_eq!(wordings(&review, &key), ["Mr Ann Lee", "Ann Lee"]);
         assert!(review.take_name_refusals().is_empty());
     }

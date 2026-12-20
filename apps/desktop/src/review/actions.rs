@@ -20,7 +20,7 @@ impl DocumentView {
         (saved != Ok(mdoc_pii::saved::SavedReview::default())).then_some(saved)
     }
 
-    /// A Vault document's stored review (format 3), back over the text it
+    /// A Vault document's stored review, back over the text it
     /// was saved with, its names read through its door, its owner's table.
     /// It is the review as last written, so it is no edit to save unless its
     /// names show otherwise in the table now. A review
@@ -33,10 +33,14 @@ impl DocumentView {
         cx: &mut Context<Self>,
     ) {
         let editor = self.editor.read(cx);
+        let stored = saved.clone();
         let restored = (self.pii.vault_names()).and_then(|names| {
-            Review::restore_names(saved, editor.text(), names, editor.history_id()).ok()
+            let table = names.revision();
+            let review =
+                Review::restore_names(saved, editor.text(), names.clone(), editor.history_id());
+            Some((review.ok()?, names.revision() != table))
         });
-        let Some(review) = restored else {
+        let Some((review, named)) = restored else {
             self.pii.unopened = true;
             return;
         };
@@ -47,7 +51,12 @@ impl DocumentView {
         // finding 6).
         self.render_names(cx);
         self.review_changed(cx);
-        self.session.document.review = self.saved_review();
+        // A name the open gave is its document's to keep: else the next open
+        // gives another.
+        self.session.document.review = match named {
+            true => Some(Ok(stored)),
+            false => self.saved_review(),
+        };
     }
 
     /// Its document `id` was just made, Unfiled: its review names in that
@@ -61,6 +70,7 @@ impl DocumentView {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        use mdoc_pii::names::{NameId, NameRef};
         use mdoc_vault::names::{Incoming, Uses};
         let Some(memory) = self.pii.memory_names() else {
             return Ok(());
@@ -75,33 +85,37 @@ impl DocumentView {
         let editor = self.editor.read(cx);
         let (text, history) = (editor.text().to_string(), editor.history_id());
         let saved = (self.pii.review.save_names(&text)).map_err(|e| e.to_string())?;
-        let refs: Vec<mdoc_pii::names::NameRef> = (saved.wordings.iter())
-            .flat_map(|wording| wording.name.iter().chain(&wording.seed))
+        let pins = (saved.assignments.iter()).filter_map(|pin| {
+            Some(NameRef {
+                name: pin.name.clone(),
+                wording: pin.wording.clone()?,
+            })
+        });
+        let refs: Vec<NameRef> = (saved.wordings.iter())
+            .filter_map(|wording| wording.name.as_ref())
             .chain(saved.applied.iter().map(|applied| &applied.name))
+            // A mark Undo took back still names its wording (Decision 55).
+            .chain(&saved.left_off)
             .cloned()
+            .chain(pins)
             .collect();
-        let assigned: Vec<mdoc_pii::names::NameId> = (saved.assignments.iter())
-            .map(|assignment| assignment.name.clone())
-            .chain(
-                saved
-                    .wordings
-                    .iter()
-                    .filter_map(|wording| wording.own.clone()),
-            )
+        let own = (saved.wordings.iter()).filter_map(|wording| wording.own.as_ref());
+        let assigned: Vec<NameId> = (saved.assignments.iter())
+            .map(|pin| &pin.name)
+            .chain(own)
+            .cloned()
             .collect();
         let uses = Uses {
             refs: &refs,
             assigned: &assigned,
             replies: &[],
+            lost: &[],
         };
-        let incoming = Incoming::of(&table_of(memory.as_ref()), &uses, None);
-        let by = (vault.admit_new(&owner, &incoming)).map_err(|e| e.to_string())?;
-        let table = vault.names(&owner).map_err(|e| e.to_string())?.table();
-        let alias = |id: &str| {
-            let shown = table.shown_id(id)?;
-            table.name(shown).map(|name| name.alias.clone())
-        };
-        let (saved, moved) = saved.translated(&text, &by, &alias);
+        let table = (vault.names(&owner)).map_err(|e| e.to_string())?.table();
+        let incoming = Incoming::of(&memory.table(), &uses, &table);
+        (vault.admit_new(&owner, &incoming)).map_err(|e| e.to_string())?;
+        let shown = |id: &str| names.shown(id).map(|name| name.alias);
+        let (saved, moved) = saved.rendered(&text, &NameRef::clone, &shown);
         // A new document's table held nothing an alias could clash with.
         if moved != text {
             return Err(super::text::names_not_in_vault(
@@ -615,6 +629,14 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Other places are in the text as shown; the selection moves with it.
+        let followed = match spread {
+            Spread::All(_) => self.follow_stored_in_place(cx),
+            Spread::Only | Spread::Repeats => self.follow_stored(cx),
+        };
+        if !followed {
+            return false;
+        }
         let Some(Ok(range)) = self.manual_target(cx) else {
             return false;
         };
@@ -992,36 +1014,6 @@ impl DocumentView {
             window.focus(&self.editor.read(cx).focus_handle(cx), cx);
         }
         cx.notify();
-    }
-}
-
-/// The table `names` holds, as the Vault keeps one: a review's memory
-/// door read for the names it brings into the Vault.
-fn table_of(names: &mdoc_pii::local_names::LocalNames) -> mdoc_vault::NamesTable {
-    let view = mdoc_pii::names::Names::names(names);
-    mdoc_vault::NamesTable {
-        revision: 0,
-        names: (view.into_iter())
-            .map(|name| {
-                let slots = (name.wordings.iter().map(|(no, _)| *no as usize + 1).max())
-                    .unwrap_or(usize::from(name.forgotten));
-                let mut wordings = vec![None; slots];
-                for (no, wording) in &name.wordings {
-                    wordings[*no as usize] = Some(wording.to_string());
-                }
-                mdoc_vault::names::Name {
-                    id: name.id,
-                    alias: name.alias,
-                    custom: name.custom,
-                    earlier: name.earlier,
-                    category: name.category,
-                    wordings,
-                    merged_into: name.merged_into,
-                    changed: 0,
-                }
-            })
-            .collect(),
-        given: names.given(),
     }
 }
 

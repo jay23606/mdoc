@@ -337,6 +337,36 @@ fn the_box_restores_a_rename_and_a_merge_made_elsewhere_at_once(cx: &mut TestApp
     assert_eq!(page(cx), read);
 }
 
+/// A letter that left its Project keeps its box's reply, which that Project
+/// owns: a merge there shows in the box at once, as in a member's.
+#[gpui::test]
+fn the_box_of_a_letter_that_left_follows_its_replys_project(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let names = [("Boris Ivanov", Person), ("Carl Berg", Person)];
+    let (tabs, cx, first, second, _) =
+        two_members(cx, dir.path(), ("Boris Ivanov paid Carl Berg.", &names));
+    let alias = |view: &DocumentView, wording: &str| {
+        let names = view.pii.review().names().names();
+        let held = (names.iter()).find(|n| n.wordings.iter().any(|(_, w)| &**w == wording));
+        held.unwrap().alias.clone()
+    };
+    let carl = second.read_with(cx, |view, _| alias(view, "Carl Berg"));
+    let reply = format!("{carl} agreed.");
+    first.update_in(cx, |view, window, cx| view.fill_reply(&reply, window, cx));
+    settle(cx);
+    let tab = tabs.read_with(cx, |tabs, _| tabs.tabs.active());
+    new_project(&tabs, cx, tab);
+    settle(cx);
+    assert_eq!(boxed(&first, cx).1, "Carl Berg agreed.");
+    second.update(cx, |view, cx| {
+        let [carl, boris] = ["Carl Berg", "Boris Ivanov"]
+            .map(|w| crate::names::called(view.pii.review(), &alias(view, w)).unwrap());
+        view.merge_identities(carl, boris, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(boxed(&first, cx), (reply, "Boris Ivanov agreed.".into()));
+}
+
 /// A forgotten name's token stays as written, unrecognized, while the
 /// others restore.
 #[gpui::test]
@@ -365,8 +395,8 @@ fn a_forgotten_names_token_stays_as_written(cx: &mut TestAppContext) {
 }
 
 /// Anna's document, Unfiled, and Boris's Project, where PERSON_1 is
-/// Boris and Anna has another id, so a move translates hers; then the box
-/// filled with "PERSON_1 replied." and saved.
+/// Boris and Anna another name, so a move gives hers a new alias; then the
+/// box filled with "PERSON_1 replied." and saved.
 fn anna_reply_and_boris_project(
     cx: &mut VisualTestContext,
     tabs: &Entity<Workspace>,
@@ -402,8 +432,7 @@ fn anna_reply_and_boris_project(
 }
 
 /// A reply saved, then its document moved into a Project where its alias
-/// is someone else's: it keeps the name its tokens bind, translated by the
-/// move, in the box, Copy reply and the Reply page alike (names-replies.md,
+/// is someone else's: it keeps the name its tokens bind, in the box, Copy reply and the Reply page alike (names-replies.md,
 /// Restoring; #1527 Decision 59; Codex on #1731, P1 3). An edit's token of
 /// that alias, which the move gave away, names no one, as its save does
 /// (#1826).
@@ -636,11 +665,12 @@ fn a_project_delete_failing_after_it_went_empties_the_boxes(cx: &mut TestAppCont
     assert_eq!(held, (String::new(), None), "the box is empty");
 }
 
-/// A reply saved in Unfiled, then its document moved back into a Project
-/// that forgot its name meanwhile: the move gives the name a new id and
-/// translates the reply's token, which the box reads (#1527 Decision 59).
+/// A reply saved in Unfiled, then its document moved into a Project whose
+/// user forgot its name meanwhile: the window asks, Cancel leaves the
+/// document where it is, Move takes it there, where the box and the Reply
+/// page restore no one; moved back, both restore again.
 #[gpui::test]
-fn a_saved_reply_reads_the_id_its_move_gave_its_name(cx: &mut TestAppContext) {
+fn a_move_where_a_name_was_forgotten_asks_and_a_move_back_restores_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (tabs, cx) = boot_on_vault(cx, Session::default(), &dir.path().join("vault"));
     cx.simulate_resize(size(px(1400.), px(850.)));
@@ -660,31 +690,93 @@ fn a_saved_reply_reads_the_id_its_move_gave_its_name(cx: &mut TestAppContext) {
         view.fill_reply("PERSON_1 replied.", window, cx)
     });
     settle(cx);
-    let anna = (
-        "PERSON_1 replied.".to_string(),
-        "Anna Petrova replied.".to_string(),
-    );
+    let read = |restored: &str| ("PERSON_1 replied.".to_string(), restored.to_string());
+    let anna = read("Anna Petrova replied.");
     assert_eq!(boxed(&view, cx), anna);
     let id = (view.read_with(cx, |view, _| view.reply.saved_id())).expect("the box saved");
-    let ids = |tabs: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        let reply = vault(tabs, cx).reply(&id).unwrap();
-        reply.bound_ids().join(" ")
-    };
-    let before = ids(&tabs, cx);
-    tabs.update(cx, |tabs, cx| {
+    let name = tabs.update(cx, |tabs, cx| {
         let names = tabs.project_names(&project).unwrap();
         let anna = crate::names::Names::alias_holder(&*names, "PERSON_1").unwrap();
         crate::names::Names::forget(&*names, &anna).unwrap();
         tabs.project_names_changed(&project, cx);
+        tabs.projects.project(&project).unwrap().name.clone()
     });
-    move_tab(&tabs, cx, tab, Some(&project));
+    for answer in ["Cancel", "Move"] {
+        move_tab(&tabs, cx, tab, Some(&project));
+        let (question, detail) = cx.pending_prompt().expect("it asks");
+        assert_eq!(question, format!("You forgot Anna Petrova in “{name}”."));
+        assert!(detail.starts_with("If you move this document there, mdoc can't restore the name"));
+        cx.simulate_prompt_answer(answer);
+        settle(cx);
+        let there = (answer == "Move").then(|| project.clone());
+        assert_eq!(project_of_tab(&tabs, cx, tab), there);
+    }
+    let view = active(&tabs, cx);
+    assert_eq!(boxed(&view, cx), read("PERSON_1 replied."), "the box there");
+    move_tab(&tabs, cx, tab, None);
     settle(cx);
-    assert_ne!(ids(&tabs, cx), before, "the move translated its token");
     let view = active(&tabs, cx);
     assert_eq!(boxed(&view, cx), anna, "the box");
     tabs.update_in(cx, |tabs, window, cx| tabs.open_reply(&id, window, cx));
     cx.run_until_parked();
     assert_eq!(page_text(&tabs, cx), anna.1, "the Reply page");
+    // Its reply deleted, the box keeps the text until the move is made.
+    tabs.update_in(cx, |tabs, window, cx| {
+        tabs.delete_saved_reply(&id, window, cx);
+        tabs.activate(tab, window, cx);
+    });
+    settle(cx);
+    for (answer, text) in [("Cancel", anna), ("Move", (String::new(), String::new()))] {
+        move_tab(&tabs, cx, tab, Some(&project));
+        cx.simulate_prompt_answer(answer);
+        settle(cx);
+        let view = active(&tabs, cx);
+        assert_eq!(boxed(&view, cx), text, "{answer}, its reply deleted");
+    }
+}
+
+/// Two people of the same words, both forgotten where their document goes:
+/// the question has the words once.
+#[gpui::test]
+fn a_move_asks_about_the_same_words_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (tabs, cx) = boot_on_vault(cx, Session::default(), &dir.path().join("vault"));
+    let text = "Anna Petrova wrote. Anna Petrova left.";
+    let path = dir.path().join("a.md");
+    std::fs::write(&path, text).unwrap();
+    tabs.update_in(cx, |tabs, window, cx| tabs.open_path(path, window, cx));
+    cx.run_until_parked();
+    let tab = cx.update(|_, cx| tabs.read(cx).tabs.active());
+    let project = new_project(&tabs, cx, tab);
+    settle(cx);
+    let view = active(&tabs, cx);
+    let last = text.rfind("Anna").unwrap();
+    let finds = [0, last].map(|at| mdoc_pii::Detection {
+        range: at..at + "Anna Petrova".len(),
+        category: Person,
+        score: 0.9,
+        recognizer: mdoc_pii::Recognizer::Model,
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.scan_finding(finds.to_vec(), cx);
+        view.split_mention(last..last + "Anna Petrova".len(), cx);
+        view.apply_all_pii(&crate::review::PiiApplyAll, window, cx);
+    });
+    settle(cx);
+    move_tab(&tabs, cx, tab, None);
+    settle(cx);
+    let name = tabs.update(cx, |tabs, cx| {
+        let names = tabs.project_names(&project).unwrap();
+        for alias in ["PERSON_1", "PERSON_2"] {
+            let holder = crate::names::Names::alias_holder(&*names, alias).unwrap();
+            crate::names::Names::forget(&*names, &holder).unwrap();
+        }
+        tabs.project_names_changed(&project, cx);
+        tabs.projects.project(&project).unwrap().name.clone()
+    });
+    move_tab(&tabs, cx, tab, Some(&project));
+    let (question, _) = cx.pending_prompt().expect("it asks");
+    assert_eq!(question, format!("You forgot Anna Petrova in “{name}”."));
 }
 
 /// A reply its Project owns stays the Project's once its document left
@@ -923,4 +1015,170 @@ fn a_merged_members_token_restores_its_groups_primary_wording(cx: &mut TestAppCo
         boxed(&second, cx),
         ("PERSON_2 paid.".into(), "Anna Petrova paid.".into())
     );
+}
+
+/// A letter holds a reply of the Project it left, about someone its own
+/// place gives another person's alias to. The reply deleted, with that
+/// Project, by itself or before the move, the box names nobody else: it is
+/// empty.
+#[gpui::test]
+fn a_box_whose_reply_is_gone_never_names_someone_else(cx: &mut TestAppContext) {
+    for gone in ["with its Project", "there", "before the move"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (tabs, cx) = boot_on_vault(cx, Session::default(), &dir.path().join("vault"));
+        cx.simulate_resize(size(px(1400.), px(850.)));
+        let open = |cx: &mut VisualTestContext, file: &str, text: &str, names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| (*name, Person)).collect();
+            open_applied(&tabs, cx, dir.path(), file, text, &names)
+        };
+        let lease = open(cx, "lease.md", "Anna Petrova signed.", &["Anna Petrova"]);
+        let left = new_project(&tabs, cx, lease);
+        let receipt = open(cx, "receipt.md", "Boris Ivanov paid.", &["Boris Ivanov"]);
+        move_tab(&tabs, cx, receipt, Some(&left));
+        settle(cx);
+        let people = ["Clara Moss", "Dmitry Orlov"];
+        let memo = open(cx, "memo.md", "Clara Moss met Dmitry Orlov.", &people);
+        let joined = new_project(&tabs, cx, memo);
+        settle(cx);
+        tabs.update_in(cx, |tabs, window, cx| tabs.activate(lease, window, cx));
+        let view = active(&tabs, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.fill_reply("PERSON_2 agreed.", window, cx);
+        });
+        settle(cx);
+        if gone == "before the move" {
+            let reply = view.read_with(cx, |view, _| view.reply.saved_id()).unwrap();
+            tabs.update_in(cx, |tabs, window, cx| {
+                tabs.delete_saved_reply(&reply, window, cx)
+            });
+            settle(cx);
+        }
+        move_tab(&tabs, cx, lease, Some(&joined));
+        settle(cx);
+        let restored = |cx: &mut VisualTestContext| {
+            let view = cx.update(|_, cx| tabs.read(cx).tab_view(lease).unwrap());
+            view.update(cx, |view, _| {
+                view.refresh_reply();
+                let saved = view.reply.saved_id();
+                (view.reply.restored().text.clone(), saved)
+            })
+        };
+        let (text, reply) = restored(cx);
+        if let Some(reply) = reply {
+            assert_eq!(text, "Boris Ivanov agreed.");
+            tabs.update_in(cx, |tabs, window, cx| {
+                if gone == "there" {
+                    return tabs.delete_saved_reply(&reply, window, cx);
+                }
+                let members = tabs.project_members(&left);
+                let unfiled = mdoc_vault::ProjectDocuments::MoveToUnfiled;
+                tabs.forget_project(&left, unfiled, members, window, cx);
+            });
+            settle(cx);
+        }
+        assert_eq!(restored(cx).0, "", "{gone}");
+    }
+}
+
+/// New alias on one mention, its name forgotten, and the letter opened
+/// again names it anew, once: what the user then decides about it stays at
+/// every open, and the names list gains no row.
+#[gpui::test]
+fn a_name_given_at_an_open_is_kept_with_what_is_decided_about_it(cx: &mut TestAppContext) {
+    use mdoc_pii::names::Names as _;
+    for merge in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (tabs, cx) = boot_on_vault(cx, Session::default(), &dir.path().join("vault"));
+        let path = dir.path().join("letter.md");
+        let text = "Anna Petrova met Boris Ivanov. Anna Petrova left.";
+        std::fs::write(&path, text).unwrap();
+        tabs.update_in(cx, |tabs, window, cx| tabs.open_path(path, window, cx));
+        cx.run_until_parked();
+        let (tab, id) = cx.update(|_, cx| {
+            let tabs = tabs.read(cx);
+            let tab = tabs.tabs.active();
+            (tab, tabs.tab_document(tab, cx).unwrap())
+        });
+        let project = new_project(&tabs, cx, tab);
+        settle(cx);
+        let view = active(&tabs, cx);
+        let last = text.rfind("Anna").unwrap();
+        view.update(cx, |view, cx| {
+            let find = |at: usize, name: &str| mdoc_pii::Detection {
+                range: at..at + name.len(),
+                category: Person,
+                score: 0.9,
+                recognizer: mdoc_pii::Recognizer::Model,
+            };
+            let boris = text.find("Boris").unwrap();
+            let finds = [
+                (0, "Anna Petrova"),
+                (boris, "Boris Ivanov"),
+                (last, "Anna Petrova"),
+            ];
+            let finds = finds.map(|(at, name)| find(at, name)).to_vec();
+            view.scan_finding(finds, cx);
+        });
+        settle(cx);
+        view.update(cx, |view, cx| view.split_mention(last..last + 12, cx));
+        settle(cx);
+        let aliases = |view: &Entity<DocumentView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let review = view.pii.review();
+                (review.candidates().iter())
+                    .map(|mention| {
+                        let name = review.occurrence_identity(mention.variant, &mention.range);
+                        review.identity(name.unwrap()).unwrap().alias.clone()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let names = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| tabs.read(cx).project_names(&project))
+                .unwrap()
+        };
+        let split = aliases(&view, cx).pop().unwrap();
+        let name = names(cx).alias_holder(&split).unwrap();
+        tabs.update(cx, |tabs, cx| {
+            tabs.forget_project_group(&project, &name, cx)
+        });
+        settle(cx);
+        let reopen = |cx: &mut VisualTestContext| {
+            let open = |cx: &mut VisualTestContext| {
+                tabs.update_in(cx, |tabs, window, cx| {
+                    tabs.open_vault_document(id.clone(), window, cx);
+                });
+                settle(cx);
+                cx.update(|_, cx| tabs.read(cx).tabs.active())
+            };
+            let tab = open(cx);
+            tabs.update_in(cx, |tabs, window, cx| tabs.close_tab(tab, window, cx));
+            settle(cx);
+            open(cx);
+            active(&tabs, cx)
+        };
+        let view = reopen(cx);
+        let (given, held) = (aliases(&view, cx), names(cx).names().len());
+        let view = reopen(cx);
+        assert_eq!(aliases(&view, cx), given);
+        view.update(cx, |view, cx| {
+            let review = view.pii.review();
+            let own = |at: &mdoc_pii::Candidate| {
+                review.occurrence_identity(at.variant, &at.range).unwrap()
+            };
+            let (boris, anna) = (own(&review.candidates()[1]), own(&review.candidates()[2]));
+            match merge {
+                true => view.merge_identities(anna, boris, cx),
+                false => view.rename_identity(anna, "WITNESS", cx).unwrap(),
+            }
+        });
+        settle(cx);
+        let decided = aliases(&view, cx);
+        assert_eq!(decided[2], if merge { "PERSON_2" } else { "WITNESS" });
+        for _ in 0..2 {
+            let view = reopen(cx);
+            assert_eq!(aliases(&view, cx), decided);
+        }
+        assert_eq!(names(cx).names().len(), held);
+    }
 }

@@ -2,8 +2,14 @@
 //! new wording takes the old one's place everywhere it fits, keeping the
 //! identity and its alias; a selection outside any name snaps to whole
 //! words the same way before it is hidden.
-use super::{Category, Review, manual::trim_selection, overlaps, syntax, view};
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use super::{
+    Category, Review,
+    finds::Found,
+    manual::trim_selection,
+    names::{By, Held, How, NameError, NameId, NameRef, NameStep, Named},
+    overlaps, syntax, view,
+};
+use std::{ops::Range, sync::Arc};
 
 fn word(c: char) -> bool {
     c.is_alphanumeric()
@@ -253,18 +259,23 @@ impl Review {
     }
 
     /// Fix the words, the review's part, as one metadata change made after
-    /// the replaced mentions that fit were put back (`words_reach`): the
-    /// new words join `identity` (or the identity whose wording they are
-    /// already), proposed wherever they appear; a kept mention of the old
-    /// wording stays kept as the new words; the old wording stops being
-    /// proposed when the new words fit everywhere. A narrowing erases the
-    /// old wording from the name (#1717), a step this document's Undo
-    /// takes back. Returns the new wording's variant.
+    /// the replaced mentions that fit were put back (`words_reach`),
+    /// `restored` with the name each is of. Each corrected mention of the
+    /// old wording stays its own name's, or, where only mdoc told that name
+    /// apart, goes where a new find of the new words goes; each of those
+    /// names gets the new words, which are proposed wherever they appear; a
+    /// kept mention
+    /// stays kept as the new words; the old wording stops being proposed
+    /// when the new words fit everywhere. A narrowing corrects the old
+    /// wording in those names (#1717), steps this document's Undo takes
+    /// back. `at` is the mention the user corrected. Returns the new
+    /// wording's variant.
     pub fn fix_words(
         &mut self,
         source: &str,
         change: &WordsChange,
-        identity: Option<u64>,
+        at: &Range<usize>,
+        restored: &[(Range<usize>, Option<NameId>)],
         category: Category,
         everywhere: bool,
     ) -> Result<u64, String> {
@@ -274,40 +285,36 @@ impl Review {
             return Err("Select identifying text.".into());
         }
         self.refresh(source);
-        // Kept mentions of the old wording that fit stay kept, as the new.
-        let kept: Vec<_> = self
-            .kept_mentions()
-            .into_iter()
-            .filter(|(range, original, _)| {
-                original.as_ref() == change.old.as_ref() && change.fits(source, range)
-            })
-            .map(|(range, _, _)| range)
-            .collect();
-        let lifted: HashSet<_> = kept.iter().map(|r| (r.start, r.end)).collect();
         // A wording its door refuses leaves the review as it was: a mark
         // undone since of the new words stays for Redo (#1662's review,
         // finding 2), and the Keeps stay until the name is given.
         let start = self.scan_start();
+        let policy = self.identity_snapshot();
+        let corrected = self.corrected_mentions(source, change, restored, category);
         self.forget_cancelled(&new);
         let existed = self.candidates.by_original(&new).is_some();
-        // The old wording's own name, when it only shows as `identity`.
-        let identity = identity.map(|id| {
-            (self.candidates.by_original(&change.old))
-                .and_then(|old| self.own_identity(old))
-                .filter(|own| self.shown_as(*own) == id)
-                .unwrap_or(id)
-        });
-        let added = (self.add_seed_linked(&new, category, identity))
-            .and_then(|id| self.erase_narrowed(id, change).map(|()| id));
-        let id = match added {
-            Ok(id) => id,
+        // A find of the new words is the name's a corrected mention has the
+        // old ones of, the one picked first: never one they are only lent to.
+        let own = (corrected.iter())
+            .filter(|mention| mention.range == *at)
+            .chain(&corrected)
+            .filter_map(|mention| mention.identity)
+            .find(|id| !Held::finds_none(self.held_only(*id, &change.old)));
+        let added = (self.seed_words(change, category, own))
+            .and_then(|id| Ok((id, self.give_words(id, change, &corrected)?)));
+        let (id, names) = match added {
+            Ok(added) => added,
             Err(refused) => {
+                self.restore_identity_snapshot(policy);
                 self.take_back_scan(start);
                 self.refresh(source);
                 return Err(refused.to_string());
             }
         };
-        self.tracking.unkeep(&lifted);
+        // Kept mentions stay kept, as the new words.
+        let (kept, open): (Vec<_>, Vec<_>) = corrected.into_iter().partition(|m| m.kept);
+        self.tracking
+            .unkeep(&kept.iter().map(|m| (m.range.start, m.range.end)).collect());
         self.manual_priority += 1;
         let priority = self.manual_priority;
         if let Some(variant) = self.candidates.variant_mut(id) {
@@ -328,13 +335,24 @@ impl Review {
         {
             self.set_kept(old, true);
         }
+        // A mention of another name than the new words' is pinned to its own.
+        self.tracking
+            .unpin(|pin| open.iter().any(|m| m.range == pin.range));
+        let step = self.tracking.current().unwrap_or(0);
+        for mention in &open {
+            let pin = (names.iter()).find(|(identity, _)| Some(*identity) == mention.identity);
+            if let Some((identity, name)) = pin {
+                let words = change.range_at(&mention.range);
+                (self.tracking).commit_assignment(step, words, *identity, name.clone());
+            }
+        }
         self.refresh(source);
         if !kept.is_empty() {
             let owner = self.own_identity(id);
-            self.tracking.keep_many(
-                kept.iter()
-                    .map(|range| (change.range_at(range), new.clone(), owner)),
-            );
+            self.tracking.keep_many(kept.iter().map(|mention| {
+                let words = change.range_at(&mention.range);
+                (words, new.clone(), mention.identity.or(owner))
+            }));
             self.refresh(source);
         }
         let category = self.variant(id).map_or(category, |v| v.category);
@@ -347,35 +365,200 @@ impl Review {
         Ok(id)
     }
 
-    /// A narrowing erases the old wording from the name the new words
-    /// joined, when that name holds it (#1717): restore puts back the new
-    /// words, and the step goes in the log for Undo.
-    fn erase_narrowed(
+    /// The variant of the new words, proposed as a find of them is, or else as
+    /// `own`'s. Undo takes them back from the name that gets them.
+    fn seed_words(
+        &mut self,
+        change: &WordsChange,
+        category: Category,
+        own: Option<u64>,
+    ) -> Result<u64, NameError> {
+        if let Some(id) = self.candidates.by_original(&change.new) {
+            return Ok(id);
+        }
+        let found = self.find_name(&change.new, category, own, None)?;
+        match &found {
+            Found::Known(id) => {
+                self.give_wording(*id, &change.new, How::Like(&change.old))?;
+            }
+            Found::Named { key, new, .. } => {
+                let door = self.names.names.as_ref();
+                let made = super::saved::number(door, key, &change.new).filter(|_| *new);
+                if let Some(made) = made {
+                    self.record(NameStep::brought(&made, By::Attached));
+                }
+            }
+        }
+        Ok(self.seed_as(&change.new, category, found))
+    }
+
+    /// The mentions of the old wording around which the new words fit:
+    /// `restored` with a name, proposed and kept, each with the identity of the
+    /// name it is of once corrected, whatever that shows as.
+    fn corrected_mentions(
+        &mut self,
+        source: &str,
+        change: &WordsChange,
+        restored: &[(Range<usize>, Option<NameId>)],
+        category: Category,
+    ) -> Vec<Corrected> {
+        let mut corrected: Vec<Corrected> = Vec::new();
+        for (range, name) in restored {
+            let Some(identity) = name.as_ref().and_then(|name| self.identity_of_name(name)) else {
+                continue;
+            };
+            corrected.push(Corrected {
+                range: range.clone(),
+                identity: Some(identity),
+                kept: false,
+            });
+        }
+        let kept = (self.tracking.exclusions.iter())
+            .filter(|keep| !keep.silent && keep.original == change.old)
+            .map(|keep| Corrected {
+                range: keep.range.clone(),
+                identity: keep.identity,
+                kept: true,
+            });
+        let old = self.candidates.by_original(&change.old);
+        let proposed = (self.candidates().iter())
+            .filter(|mention| Some(mention.variant) == old)
+            .map(|mention| Corrected {
+                range: mention.range.clone(),
+                identity: self.own_occurrence(mention.variant, &mention.range),
+                kept: false,
+            });
+        let more: Vec<_> = (kept.chain(proposed))
+            .filter(|mention| change.fits(source, &mention.range))
+            .filter(|mention| !corrected.iter().any(|known| known.range == mention.range))
+            .collect();
+        corrected.extend(more);
+        let own = old.and_then(|old| self.own_identity(old));
+        if let Some(own) = own.filter(|own| self.only_found(*own, &change.old))
+            && let Some(joined) = self.found_as(&change.new, category)
+        {
+            for mention in &mut corrected {
+                let pinned = self.tracking.assignment(&mention.range).is_some();
+                if mention.identity == Some(own) && !pinned {
+                    mention.identity = Some(joined);
+                }
+            }
+        }
+        corrected
+    }
+
+    /// Whether mdoc alone told the name of identity `id` apart, by finding
+    /// `wording`: the user neither gave nor chose it, marked none by hand,
+    /// and put the name in no merge and under no Rename.
+    fn only_found(&self, id: u64, wording: &str) -> bool {
+        let Some(identity) = self.identity(id).filter(|i| !i.key.is_empty()) else {
+            return false;
+        };
+        let door = self.names.names.as_ref();
+        let marked = (self.candidates.by_original(wording))
+            .is_some_and(|variant| self.marked_by_hand(variant));
+        !marked
+            && self.shown_as(id) == id
+            && self.merged_keys(id).is_empty()
+            && door.movable(&identity.key, wording)
+            && (door.name(&identity.key)).is_some_and(|name| !name.custom)
+    }
+
+    /// The identity a new find of `wording` is of here, which the door
+    /// answers without a write: none where it is a new name's, or where two
+    /// names that show apart hold it.
+    fn found_as(&mut self, wording: &str, category: Category) -> Option<u64> {
+        let Named::One(at) = self.names.names.held(category, wording)? else {
+            return None;
+        };
+        let here = self.candidates.by_original(wording);
+        match here.and_then(|here| self.own_identity(here)) {
+            Some(id) => (self.identity(id))
+                .is_some_and(|identity| self.same_name(&identity.key, &at.name))
+                .then_some(id),
+            None => self.identity_of_name(&at.name),
+        }
+    }
+
+    /// The identity here of the name `id`, made when the review has none:
+    /// one merged in the names list since shows as another.
+    fn identity_of_name(&mut self, id: &str) -> Option<u64> {
+        if let Some(known) = self.identity_by_key(id) {
+            return Some(known);
+        }
+        let name = self.names.names.name(id).filter(|name| !name.forgotten)?;
+        let made = self.add_identity(name.category, None, name.id, name.alias);
+        self.follow_links();
+        Some(made)
+    }
+
+    /// The new words, variant `id` here, join the own name of each of
+    /// `corrected`, and a narrowing corrects the old wording there. Returns
+    /// each identity other than the variant's own, with what its mentions
+    /// are saved under.
+    fn give_words(
         &mut self,
         id: u64,
         change: &WordsChange,
-    ) -> Result<(), super::names::NameError> {
-        if !change.narrows() {
-            return Ok(());
+        corrected: &[Corrected],
+    ) -> Result<Vec<(u64, Option<NameRef>)>, NameError> {
+        let own = self.own_identity(id);
+        let mut names: Vec<(u64, Option<NameRef>)> = Vec::new();
+        for identity in corrected.iter().filter_map(|mention| mention.identity) {
+            if Some(identity) == own || names.iter().any(|(known, _)| *known == identity) {
+                continue;
+            }
+            self.give_wording(identity, &change.new, How::Like(&change.old))?;
+            let door = self.names.names.as_ref();
+            let name = (self.key_of(identity))
+                .and_then(|key| super::saved::number(door, &key, &change.new));
+            names.push((identity, name));
         }
-        let Some(key) = (self.own_identity(id))
-            .and_then(|identity| self.identity(identity))
+        if let Some(own) = own.filter(|own| !self.forgotten_here(*own)) {
+            // A narrowing may have corrected them away there.
+            self.give_wording(own, &change.new, How::Like(&change.old))?;
+        }
+        if change.narrows() {
+            let owners: Vec<u64> = (own.into_iter())
+                .chain(names.iter().map(|(identity, _)| *identity))
+                .collect();
+            for identity in owners {
+                self.correct_narrowed(identity, change)?;
+            }
+        }
+        Ok(names)
+    }
+
+    /// Corrects the old wording to the new one in the name of `identity`,
+    /// when it holds both: every place of the old one reads the new words,
+    /// and the step goes in the log for Undo.
+    fn correct_narrowed(&mut self, identity: u64, change: &WordsChange) -> Result<(), NameError> {
+        let Some(key) = (self.identity(identity))
             .map(|identity| identity.key.clone())
             .filter(|key| !key.is_empty())
         else {
             return Ok(());
         };
         let door = self.names.names.clone();
-        let holds = (door.name(&key))
-            .is_some_and(|name| name.wordings.iter().any(|(_, w)| **w == *change.old));
+        let holds = (door.name(&key)).is_some_and(|name| {
+            [&change.old, &change.new].map(|words| name.holding(words).is_some()) == [true; 2]
+        });
         if !holds {
             return Ok(());
         }
-        let step = door.erase_wording(&key, &change.old)?;
+        let step = door.correct_wording(&key, &change.old, &change.new)?;
         self.record(step);
         self.show_names();
         Ok(())
     }
+}
+
+/// A mention Fix the words corrects, where the old wording stands, and the
+/// identity of the name it is of then.
+struct Corrected {
+    range: Range<usize>,
+    identity: Option<u64>,
+    kept: bool,
 }
 
 #[cfg(test)]

@@ -11,20 +11,20 @@ use crate::{
     candidates::Candidates,
     discovery::{cue_after, cue_before},
     identities::{IdentityStore, normalization_key},
-    names::{NameId, NameRef, NameView, Names, Translation},
+    names::{NameId, NameRef, NameView, Names, WordingId},
     tracking::{self, ReplacementPlan, StepName},
     valid_replacement,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     ops::Range,
     sync::Arc,
 };
 
 /// The format this build writes. A newer one is refused, never guessed at.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// One document's review, saved as positions and references.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,10 +93,6 @@ pub struct SavedWording {
     /// A managed surname's fallback: its name, never a wording of it
     /// (Decision 100).
     pub own: Option<NameId>,
-    /// A spelling the user moved to another name: the name it came from
-    /// (Decision 98).
-    pub seed: Option<NameRef>,
-    pub automatic: bool,
     pub every_mention: bool,
     pub surname: bool,
 }
@@ -172,7 +168,11 @@ pub struct SavedApplied {
 pub struct SavedAssignment {
     pub id: u64,
     pub range: Range<usize>,
+    /// Its own name, not the one it shows as.
     pub name: NameId,
+    /// The wording it was given that name with; `None` when the table
+    /// refused to take it.
+    pub wording: Option<WordingId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -219,27 +219,16 @@ fn by_name(
             .map(|i| i.key.as_str())
             .filter(|key| !key.is_empty() && names.name(key).is_some())
     };
-    let variants: HashMap<u64, &Variant> = review.variants().iter().map(|v| (v.id, v)).collect();
-    // The identity a wording names: a link of its own or of the spelling it
-    // came from, else its seed.
-    let named = |variant: &Variant| {
-        let mut at = Some(variant);
-        for _ in 0..=variants.len() {
-            let Some(current) = at else { break };
-            if let Some(target) = store.link(current.id) {
-                return target;
-            }
-            at = (current.source_variant).and_then(|id| variants.get(&id).copied());
-        }
-        variant.identity
-    };
     // The keys to look for a wording under: an identity's own, then those
     // merged into it.
-    let merged = review.every_merged_keys();
+    let mut groups: HashMap<u64, Vec<String>> = HashMap::new();
+    for id in store.ids() {
+        groups.insert(id, review.merged_keys(id));
+    }
     let keys_of = |id: u64| -> Vec<&str> {
         key(id)
             .into_iter()
-            .chain(merged.get(&id).into_iter().flatten().map(String::as_str))
+            .chain(groups.get(&id).into_iter().flatten().map(String::as_str))
             .collect()
     };
     // The live name that holds `text` first; never a forgotten one.
@@ -256,31 +245,22 @@ fn by_name(
         .chain(review.tracking.exclusions.iter().map(|e| &e.range))
         .cloned()
         .collect();
-    let numbered = |key: &str, text: &str| {
-        number(names, key, text).unwrap_or(NameRef {
-            name: key.to_owned(),
-            wording: 0,
-        })
-    };
     let mut dropped = std::collections::HashSet::new();
     let wordings = (review.variants().iter())
         .filter_map(|variant| {
-            // A wording is looked for first in the name it last joined, a
-            // hand link's included, while that name is in its group; then,
-            // for one a merge here linked, in the name it was in before.
-            let target = named(variant);
-            let mut keys: Vec<&str> = (review.wording_source(&variant.original))
-                .map(|source| source.name.as_str())
-                .filter(|source| review.in_group(target, source))
-                .into_iter()
-                .collect();
-            keys.extend(key(variant.identity).filter(|_| store.merged(variant.id).is_some()));
-            keys.extend(keys_of(target));
-            keys.extend(key(variant.identity));
+            // Its own name's, else its group's that holds it.
+            let own = review.own_identity(variant.id).unwrap_or(variant.identity);
+            let keys = keys_of(own);
             let name = refer(&keys, &variant.original);
-            // A forgotten name's wording: written as no name, it would come
-            // back a proposal.
-            if name.is_none() && keys.iter().any(gone) {
+            // A forgotten name's wording goes with it, unless the text shows
+            // it and the user kept none of it: written as no name, it comes
+            // back a proposal, marked by hand or not (#1996).
+            let decided = || {
+                store.kept(variant.id) == Some(true)
+                    || variant.mentions.is_empty()
+                        && !(review.candidates().iter()).any(|c| c.variant == variant.id)
+            };
+            if name.is_none() && keys.iter().any(gone) && decided() {
                 dropped.insert(variant.id);
                 return None;
             }
@@ -289,10 +269,6 @@ fn by_name(
             let own = (variant.own.and_then(key))
                 .filter(|own| names.name(own).is_some_and(|view| !view.forgotten))
                 .map(str::to_owned);
-            // A user's link keeps the name it moved its spelling from.
-            let linked = store.reassigned(variant.id);
-            let seed = (key(variant.identity).filter(|_| linked))
-                .map(|seed| numbered(seed, &variant.original));
             Some(SavedWording {
                 id: variant.id,
                 category: name.is_none().then_some(variant.category),
@@ -309,8 +285,6 @@ fn by_name(
                     .and_then(|labels| Cue::placed(labels, text, &ranges)),
                 managed: variant.managed,
                 own,
-                seed,
-                automatic: store.linked_automatically(variant.id),
                 every_mention: store.every_mention(variant.id),
                 surname: variant.surname,
             })
@@ -330,15 +304,6 @@ fn by_name(
             0 => first.identity,
             id => id,
         };
-        // A live name's slot erased since (a narrowing, #1717) stays its
-        // reference: it restores to its group's primary.
-        let ours = |name: &&NameRef| {
-            names.name(&name.name).is_some_and(|view| {
-                view.forgotten
-                    || (view.wordings.iter()).all(|(n, _)| *n != name.wording)
-                    || (view.wordings.iter()).any(|(n, w)| *n == name.wording && *w == first.before)
-            })
-        };
         let mut keys = keys_of(identity);
         keys.extend(key(first.identity));
         let unrecorded = || Unrecorded(occurrence.range.clone());
@@ -347,14 +312,11 @@ fn by_name(
             Some(Some(name)) => Some(name),
             None => None,
         };
-        // A split off a slot a narrowing erased took the wording its
-        // table holds now, which is not the original (#1732): its name,
-        // one of the occurrence's group, stays its reference when no name
-        // of the group holds the original.
-        let split = |name: &&NameRef| keys.contains(&name.name.as_str());
-        let name = (taken.filter(ours).cloned())
+        // Its own name, whatever that holds now, else one of its group's
+        // that holds the original.
+        let own = (taken.as_ref()).and_then(|name| Some(current(&names.name(&name.name)?, name)));
+        let name = own
             .or_else(|| refer(&keys, &first.before))
-            .or_else(|| taken.filter(split).cloned())
             .ok_or_else(unrecorded)?;
         applied.push(SavedApplied {
             id: occurrence.id,
@@ -388,10 +350,18 @@ fn by_name(
         applied,
         assignments: (review.tracking.assignments.iter())
             .filter_map(|assignment| {
+                let own = (assignment.name.as_ref()).and_then(|own| {
+                    let view = names.name(&own.name).filter(|view| !view.forgotten)?;
+                    Some(current(&view, own))
+                });
                 Some(SavedAssignment {
                     id: assignment.id,
                     range: assignment.range.clone(),
-                    name: key(assignment.identity)?.to_owned(),
+                    name: match &own {
+                        Some(own) => own.name.clone(),
+                        None => key(assignment.identity)?.to_owned(),
+                    },
+                    wording: own.map(|own| own.wording.clone()),
                 })
             })
             .collect(),
@@ -413,40 +383,26 @@ fn by_name(
     })
 }
 
-/// The number live name `key` holds `text` under.
+/// `name` by the wording it stands for now in `view`, its name.
+fn current(view: &NameView, name: &NameRef) -> NameRef {
+    NameRef {
+        name: name.name.clone(),
+        wording: (view.now(&name.wording))
+            .map_or_else(|| name.wording.clone(), |(id, _)| id.clone()),
+    }
+}
+
+/// The wording live name `key` holds `text` under.
 pub(crate) fn number(names: &dyn Names, key: &str, text: &str) -> Option<NameRef> {
     let view = names.name(key).filter(|view| !view.forgotten)?;
-    let wording = view.wordings.iter().find(|(_, w)| **w == *text)?.0;
     Some(NameRef {
         name: key.to_owned(),
-        wording,
+        wording: view.holding(text)?.clone(),
     })
 }
 
-/// The name a new mention of `wording`, of `category`, joins, as
-/// [`Names::name_wordings`] answers `One` for a held wording, read without
-/// writing: `None` when no live name holds it, or when holders show apart
-/// (`Several`).
-fn holder(door: &dyn Names, category: Category, wording: &str) -> Option<NameRef> {
-    let holders: Vec<NameRef> = (door.names().into_iter())
-        .filter(|view| view.category == category)
-        .filter_map(|view| number(door, &view.id, wording))
-        .collect();
-    let mut shown: Vec<NameId> = (holders.iter())
-        .filter_map(|held| Some(door.shown(&held.name)?.id))
-        .collect();
-    shown.sort_unstable();
-    shown.dedup();
-    let [root] = shown.as_slice() else {
-        return None;
-    };
-    (holders.iter().find(|held| held.name == *root))
-        .or(holders.first())
-        .cloned()
-}
-
 impl Review {
-    /// This review as its document keeps it, in format 3: its identities'
+    /// This review as its document keeps it, in format 4: its identities'
     /// ids are names of its door, which it reads and never writes.
     /// `text` is the text it is saved with, as `restore_names` takes it.
     pub fn save_names(&self, text: &str) -> Result<SavedReview, Unrecorded> {
@@ -522,8 +478,7 @@ impl Review {
     pub fn marks_hold<'a>(&'a self, marks: &'a [NameRef]) -> impl Fn(&NameRef) -> bool + 'a {
         let door = self.names.names.as_ref();
         let key = move |name: &NameRef| {
-            let wordings = door.name(&name.name)?.wordings;
-            let (_, wording) = wordings.into_iter().find(|(n, _)| *n == name.wording)?;
+            let wording = door.name(&name.name)?.text(&name.wording)?.clone();
             Some((door.shown(&name.name)?.id, wording))
         };
         let held: Vec<_> = marks.iter().filter_map(key).collect();
@@ -540,50 +495,38 @@ impl Review {
     }
 
     /// Whether identity `other`'s name is one of identity `identity`'s.
-    fn same_group(&self, identity: u64, other: u64) -> bool {
+    pub(crate) fn same_group(&self, identity: u64, other: u64) -> bool {
         (self.identity(other)).is_some_and(|other| self.in_group(identity, &other.key))
     }
 
-    /// The keys of identity `identity`'s names: its own, then those merged
-    /// into it, then those its table shows as it.
-    fn group_keys(&self, identity: u64) -> Vec<String> {
+    /// The keys of identity `identity`'s names: its own, then those its
+    /// door's table links into it.
+    pub(crate) fn group_keys(&self, identity: u64) -> Vec<String> {
         let own = self.identity(identity).map(|i| i.key.clone());
-        let shown = (self.roots.iter())
-            .filter(|(_, root)| **root == identity)
-            .filter_map(|(id, _)| self.identity(*id).map(|i| i.key.clone()));
         (own.into_iter())
             .chain(self.merged_keys(identity))
-            .chain(shown)
             .filter(|key| !key.is_empty())
             .collect()
     }
 
-    /// Whether name `name` is one of identity `identity`'s: its own, one
-    /// merged into it here, or one its door shows in its group (a merge
-    /// staged under the policy before it).
-    /// A name the table linked when the review was reopened is in the
-    /// group the door shows it in, whatever this review merged since: a
-    /// merge it followed comes apart with the door's Unmerge.
+    /// Whether name `name` is one of identity `identity`'s: its own, or one
+    /// its door shows in its group.
     pub(crate) fn in_group(&self, identity: u64, name: &str) -> bool {
+        (self.identity(identity)).is_some_and(|identity| self.same_name(&identity.key, name))
+    }
+
+    /// Whether the door shows names `a` and `b` as one.
+    pub(crate) fn same_name(&self, a: &str, b: &str) -> bool {
         let door = self.names.names.as_ref();
-        let shown = (self.identity(identity))
-            .and_then(|identity| door.shown(&identity.key))
-            .zip(door.shown(name))
-            .is_some_and(|(group, shown)| group.id == shown.id);
-        let own = self.identity(identity).is_some_and(|i| i.key == name);
-        own || shown
-            || (!self.grouped.contains(name)
-                && (self.group_keys(identity).iter()).any(|key| key == name))
+        a == b || (door.shown(a).zip(door.shown(b))).is_some_and(|(a, b)| a.id == b.id)
     }
 
     /// The name each of `plans`' steps takes its occurrence from, read
     /// without writing, and whether it is a pinned mention's (#1653). A
     /// pinned mention's step takes its pin's name, and a step after one
-    /// keeps it. Otherwise a step after another keeps its name unless its
-    /// wording's source, the name it took when it joined or was moved,
-    /// differs and is one of the step's identity's names; and a first step
-    /// takes that source, else one of its identity's names holding the
-    /// wording.
+    /// keeps it. Otherwise a step after another keeps its name while that
+    /// is in the step's group, and a first step takes its proposal's own
+    /// name, else one of its group's that holds the wording.
     pub(crate) fn step_names(&self, plans: &[ReplacementPlan]) -> Vec<StepName> {
         let door = self.names.names.as_ref();
         let refer = |identity: u64, wording: &str| {
@@ -593,13 +536,7 @@ impl Review {
         let own = |identity: u64, wording: &str| {
             let id = self.own_identity(self.candidates.by_original(wording)?)?;
             number(door, &self.identity(id)?.key, wording)
-                .filter(|own| self.in_group(identity, &own.name))
-        };
-        let source = |identity: u64, wording: &str| {
-            (self.wording_source(wording))
-                .filter(|source| self.in_group(identity, &source.name))
-                .cloned()
-                .or_else(|| own(identity, wording))
+                .filter(|_| self.shown_as(id) == identity || self.same_group(identity, id))
         };
         (plans.iter())
             .map(|plan| {
@@ -609,9 +546,10 @@ impl Review {
                 // A pin's name is the one its wording was written into;
                 // none, when the door refused it, saves nothing (#1670's
                 // review, finding 5).
-                if let Some(pin) = (self.tracking.assignment(&plan.range))
-                    .filter(|pin| self.same_group(plan.identity, pin.identity))
-                {
+                if let Some(pin) = (self.tracking.assignment(&plan.range)).filter(|pin| {
+                    self.shown_as(pin.identity) == plan.identity
+                        || self.same_group(plan.identity, pin.identity)
+                }) {
                     return (pin.name.clone(), true);
                 }
                 // A step whose name, or whose identity, is still in this
@@ -620,22 +558,19 @@ impl Review {
                 // A step moved to another name reads its wording from its
                 // new group (finding 3).
                 match predecessor {
-                    Some(step)
-                        if (step.name.as_ref())
-                            .is_some_and(|name| self.in_group(plan.identity, &name.name))
-                            || self.same_group(plan.identity, step.identity) =>
-                    {
+                    Some(step) if self.keeps_name(step, plan.identity) => {
                         (step.name.clone(), step.pinned)
                     }
                     _ => {
-                        // A split off a slot a narrowing erased holds the
-                        // wording the table has now (#1732).
-                        let name = source(plan.identity, wording)
-                            .or_else(|| refer(plan.identity, wording))
-                            .or_else(|| {
-                                let now = self.applied_wording(occurrence?);
-                                refer(plan.identity, &now)
-                            });
+                        // One moved has its words, as its table has them
+                        // now (#1732), in its new name ([`Self::give_moved`]).
+                        let moved = occurrence.and_then(|o| {
+                            let now = self.split_wording(o).ok()?;
+                            refer(plan.identity, &now)
+                        });
+                        let name = moved
+                            .or_else(|| own(plan.identity, wording))
+                            .or_else(|| refer(plan.identity, wording));
                         (name, false)
                     }
                 }
@@ -661,7 +596,7 @@ impl Review {
             .map(|applied| (applied.id, applied.name.clone()))
             .collect();
         let left_off = saved.left_off.clone();
-        let (mut review, proposals) = saved.open(text, names, history)?;
+        let mut review = saved.open(text, names, history)?;
         review.left_off = left_off;
         // Each step is its occurrence's own.
         for applied in &mut review.tracking.applied {
@@ -670,12 +605,14 @@ impl Review {
             applied.step = Arc::new(step);
         }
         review.regroup();
-        // Each pin's name is the one of its identity's names holding its
-        // wording: its own, else the one merged into it that it was
-        // pinned under (#1670's review, finding 2).
+        // A pin its name never took the wording of reads it from its
+        // identity's names.
         let door = review.names.names.clone();
         let names: Vec<Option<NameRef>> = (review.tracking.assignments.iter())
             .map(|pin| {
+                if let Some(own) = &pin.name {
+                    return Some(current(&door.name(&own.name)?, own));
+                }
                 let wording = match review.tracking.at(&pin.range) {
                     Some(applied) => applied.step.original(),
                     None => text.get(pin.range.clone())?,
@@ -687,88 +624,20 @@ impl Review {
         for (pin, name) in review.tracking.assignments.iter_mut().zip(names) {
             pin.name = name;
         }
-        // Each proposal takes a name (#1653, item 6): the one name that
-        // holds its wording already, which a review of the same document
-        // reopened before gave it, else a new one, as discovery names a
-        // wording it finds; a name this review has already, its identity
-        // (#1670's review, finding 6). Each spelling it has is the name's
-        // wording, as discovery remembers a spelling it finds of a known
-        // identity.
-        for (id, category, wordings) in &proposals {
-            let door = review.names.names.clone();
-            let held = holder(door.as_ref(), *category, &wordings[0].1);
-            let id = match held
-                .as_ref()
-                .and_then(|held| review.identity_by_key(&held.name))
-            {
-                Some(existing) => {
-                    for (variant, _) in wordings {
-                        (review.link_variant(*variant, existing))
-                            .map_err(|_| RestoreError::Mismatch)?;
-                    }
-                    existing
-                }
-                None => {
-                    let held = held
-                        .and_then(|held| Some((held.name.clone(), door.name(&held.name)?.alias)));
-                    let (key, alias) = match held {
-                        Some(held) => held,
-                        None => review.issue(*category, Some(&wordings[0].1)),
-                    };
-                    let identity = Identity {
-                        id: *id,
-                        key,
-                        alias,
-                        category: *category,
-                        owner: None,
-                        custom_alias: false,
-                    };
-                    review.identities.add(identity, door.as_ref());
-                    *id
-                }
-            };
-            for (_, wording) in &wordings[1..] {
-                review.remember_normalized(wording, *category, id);
-            }
-        }
-        if !proposals.is_empty() {
-            review.sync_identity_variants();
-        }
+        // Each proposal takes a name, as a scan of this text would give it
+        // one. What its door refuses stays a proposal of none.
+        let _ = review.bring_up();
         review.regroup();
         Ok(review)
     }
 
     /// Its names follow the groups its door's table has now: one merged
     /// into another, there or elsewhere since, shows as its group; one
-    /// unmerged or forgotten shows as itself (#1696).
+    /// unmerged or forgotten shows as itself (#1696). No find changes what
+    /// it hides: one no name has any more waits for [`Review::bring_up`].
     pub fn regroup(&mut self) {
-        self.drop_undone_links();
+        self.follow_links();
         let door = self.names.names.clone();
-        let groups: Vec<(u64, String, NameView)> = (self.identities.ids())
-            .filter_map(|id| {
-                let key = self.identity(id)?.key.clone();
-                let group = door.shown(&key).filter(|group| group.id != key)?;
-                Some((id, key, group))
-            })
-            .collect();
-        self.grouped = groups.iter().map(|(_, key, _)| key.clone()).collect();
-        let before = std::mem::take(&mut self.roots);
-        let mut roots = BTreeMap::new();
-        for (id, _, group) in groups {
-            let root = match self.identity_by_key(&group.id) {
-                Some(root) => root,
-                // Its text holds only the linked name's wordings.
-                None => self.add_identity(group.category, None, group.id, group.alias),
-            };
-            roots.insert(id, root);
-        }
-        if roots != before {
-            self.revision.advance();
-            self.roots = roots;
-            self.sync_identity_variants();
-        } else {
-            self.roots = before;
-        }
         // Each place already replaced is the identity its own name shows
         // as in the table now, read again each time: a regroup takes back
         // its own move once the table undoes the link. One with no name
@@ -802,6 +671,35 @@ impl Review {
         }
     }
 
+    /// The identities here show as the groups its door's table has now.
+    pub(crate) fn follow_links(&mut self) {
+        let door = self.names.names.clone();
+        let groups: Vec<(u64, NameView)> = (self.identities.ids())
+            .filter_map(|id| {
+                let key = &self.identity(id)?.key;
+                let group = door.shown(key).filter(|group| group.id != *key)?;
+                Some((id, group))
+            })
+            .collect();
+        let before = std::mem::take(&mut self.roots);
+        let mut roots = BTreeMap::new();
+        for (id, group) in groups {
+            let root = match self.identity_by_key(&group.id) {
+                Some(root) => root,
+                // Its text holds only the linked name's wordings.
+                None => self.add_identity(group.category, None, group.id, group.alias),
+            };
+            roots.insert(id, root);
+        }
+        if roots != before {
+            self.revision.advance();
+            self.roots = roots;
+            self.sync_identity_variants();
+        } else {
+            self.roots = before;
+        }
+    }
+
     /// For each replaced occurrence whose text is not the alias of the
     /// name it shows as, the edit that makes it so. A forgotten name shows
     /// as itself.
@@ -826,10 +724,10 @@ impl Review {
 }
 
 impl SavedReview {
-    /// The record as stored over `text`, before a translation rewrites its
+    /// The record as stored over `text`, before [`Self::rendered`] edits its
     /// replaced occurrences: its format first, then [`Self::check`], then
     /// each wording's mentions, and its pending ones, reading one text, as
-    /// a restore asks of them. A translation would make a range over more
+    /// a restore asks of them. That edit would make a range over more
     /// than an alias, or mentions over parts of one, agree (Codex on #1731,
     /// P2 5; on #1739).
     pub fn check_stored(&self, text: &str) -> Result<(), RestoreError> {
@@ -894,16 +792,33 @@ impl SavedReview {
         ok.then_some(()).ok_or(RestoreError::Mismatch)
     }
 
+    /// Each of its finds `gone` gives a category becomes a find of no name,
+    /// as a fresh detection's: what the text shows stays to decide. One
+    /// with no place in the text is left as it is.
+    pub fn unname(&mut self, gone: impl Fn(&SavedWording, &NameRef) -> Option<Category>) {
+        let pending: HashSet<u64> = self.pending.iter().map(|m| m.wording).collect();
+        for wording in &mut self.wordings {
+            if wording.mentions.is_empty() && !pending.contains(&wording.id) {
+                continue;
+            }
+            let category = wording.name.as_ref().and_then(|name| gone(wording, name));
+            if category.is_some() {
+                wording.category = wording.category.or(category);
+                (wording.name, wording.own) = (None, None);
+            }
+        }
+    }
+
     /// The review it holds over `text`, at editor history state `history`,
     /// its door `names`: an identity for each name it refers to and each
-    /// name those show as, numbered from `next_id`, and one for each
-    /// proposal's wordings, which `restore_names` names.
+    /// name those show as, numbered from `next_id`, and one with no name for
+    /// each proposal's wordings ([`Review::bring_up`]).
     fn open(
-        self,
+        mut self,
         text: &str,
         names: Arc<dyn Names>,
         history: u64,
-    ) -> Result<(Review, Vec<Proposal>), RestoreError> {
+    ) -> Result<Review, RestoreError> {
         let door = names.clone();
         let names = door.as_ref();
         if self.format > FORMAT {
@@ -914,7 +829,7 @@ impl SavedReview {
         // Every id is a name of the table.
         let mut views: HashMap<NameId, NameView> = HashMap::new();
         let referred = (self.wordings.iter())
-            .flat_map(|w| (w.name.iter().chain(&w.seed).map(|r| &r.name)).chain(&w.own))
+            .flat_map(|w| (w.name.iter().map(|r| &r.name)).chain(&w.own))
             .chain(self.applied.iter().map(|a| &a.name.name))
             .chain(self.assignments.iter().map(|a| &a.name))
             .chain(self.exclusions.iter().filter_map(|e| e.name.as_ref()))
@@ -929,25 +844,12 @@ impl SavedReview {
             }
         }
         let live = |id: &NameId| views.get(id).is_some_and(|v| !v.forgotten);
-        let wording_of = |r: &NameRef| -> Result<String, RestoreError> {
-            let view = &views[&r.name];
-            (view.wordings.iter())
-                .find(|(n, _)| *n == r.wording)
-                .map(|(_, w)| w.to_string())
-                .ok_or(RestoreError::Mismatch)
-        };
-        // A live name's slot a narrowing erased (#1717); a forgotten name's
-        // are all erased, and it keeps its alias.
-        let erased = |r: &NameRef| {
-            live(&r.name) && (views[&r.name].wordings.iter()).all(|(n, _)| *n != r.wording)
-        };
-        let mut table: Option<Vec<NameView>> = None;
-        let mut primary = |r: &NameRef| -> Result<String, RestoreError> {
-            let table = table.get_or_insert_with(|| names.names());
-            (crate::restore::group_primary(table, &r.name))
-                .map(|w| w.to_string())
-                .ok_or(RestoreError::Mismatch)
-        };
+        // A find of a name forgotten since stays to decide, a mark by hand
+        // too (#1996); what the user kept goes with the name.
+        self.unname(|wording, name| {
+            let view = views.get(&name.name).filter(|view| view.forgotten)?;
+            (wording.keep != Some(true)).then_some(view.category)
+        });
         let mut store = Store {
             names,
             referred: &views,
@@ -958,8 +860,8 @@ impl SavedReview {
             next_id: self.next_id,
         };
         let mut awaiting_discovery = self.awaiting_discovery;
-        // The wordings it keeps, with their text: the text at their first
-        // mention, else their name's. One of a forgotten name is dropped.
+        // The wordings it keeps, with their text: their name's, which
+        // their places read too. A Keep of a forgotten name is dropped.
         // One with no name is a proposal, rebuilt from its mentions, else
         // its pending ones, and category (#1653, item 6); with neither,
         // discovery looks again. An edit before discovery settles leaves a
@@ -969,20 +871,26 @@ impl SavedReview {
             let pending = (self.pending.iter())
                 .find(|mention| mention.wording == wording.id)
                 .map(|mention| &mention.range);
-            let first = wording
-                .mentions
-                .first()
-                .or(pending.filter(|_| wording.name.is_none()));
+            let first = wording.mentions.first().or(pending);
             let original = match (&wording.name, first) {
                 (Some(name), _) if !live(&name.name) => continue,
-                // Its wording erased since: discovery looks again, and
-                // proposes no wider span than the narrowed one.
-                (Some(name), _) if erased(name) => {
-                    awaiting_discovery = true;
-                    continue;
+                (Some(name), first) => {
+                    let held = views[&name.name].now(&name.wording);
+                    let same = held.is_some_and(|(id, text)| match first {
+                        Some(range) => **text == at(range),
+                        None => *id == name.wording,
+                    });
+                    // Corrected since, or lacking here: discovery looks
+                    // again. One shown still follows its name's words of
+                    // now ([`Review::regroup`]).
+                    awaiting_discovery |= !same;
+                    let corrected = held.is_some_and(|(id, _)| *id != name.wording);
+                    match (held, first) {
+                        (Some((_, text)), _) if same => text.to_string(),
+                        (_, Some(range)) if corrected => at(range),
+                        _ => continue,
+                    }
                 }
-                (Some(_), Some(range)) => at(range),
-                (Some(name), None) => wording_of(name)?,
                 (None, Some(range)) if wording.category.is_some() => at(range),
                 (None, _) => {
                     awaiting_discovery |= !wording.mentions.is_empty();
@@ -1006,38 +914,23 @@ impl SavedReview {
         if !(pending.iter()).all(|c| text[c.range.clone()] == *texts[&c.variant]) {
             return Err(RestoreError::Mismatch);
         }
-        // Each kept wording names its own name's identity; one the user or
-        // propagation linked follows the policy to it. The name it shows as
-        // is the table's, read by `regroup`.
-        let (mut keep, mut automatic, mut every_mention) = (Vec::new(), Vec::new(), Vec::new());
+        // Each kept wording names its own name's identity. The name it
+        // shows as is the table's, read by `regroup`.
+        let (mut keep, mut every_mention) = (Vec::new(), Vec::new());
         let mut variants = Vec::new();
-        let mut targets: HashMap<u64, (u64, u64)> = HashMap::new();
-        // Each named wording's source is the name it was saved under: the
-        // name it last joined, a hand link's included.
-        let mut sources: Vec<(Arc<str>, NameRef)> = Vec::new();
         for (wording, original) in &kept {
-            if let Some(name) = &wording.name {
-                sources.push((original.as_str().into(), name.clone()));
-            }
-            let (own, target, category, replacement) = match &wording.name {
+            let (own, category, replacement) = match &wording.name {
                 Some(name) => {
-                    let named = store.identity(&name.name);
-                    // A spelling the user moved keeps its seed, so the
-                    // policy links it to the name it shows as.
-                    let own = (wording.seed.as_ref())
-                        .filter(|seed| live(&seed.name))
-                        .map_or(named, |seed| store.identity(&seed.name));
+                    let own = store.identity(&name.name);
                     let root = store.root(&name.name);
                     let shown = store.view(&root);
-                    (own, named, shown.category, shown.alias)
+                    (own, shown.category, shown.alias)
                 }
                 None => {
                     let category = wording.category.expect("a proposal keeps its category");
-                    let own = store.proposal(category, original);
-                    (own, own, category, String::new())
+                    (store.proposal(category, original), category, String::new())
                 }
             };
-            targets.insert(wording.id, (own, target));
             variants.push(Variant {
                 id: wording.id,
                 original: original.as_str().into(),
@@ -1063,55 +956,40 @@ impl SavedReview {
             if let Some(kept) = wording.keep {
                 keep.push((wording.id, kept));
             }
-            if wording.automatic {
-                automatic.push(wording.id);
-            }
             if wording.every_mention {
                 every_mention.push(wording.id);
             }
         }
-        let links = links(&kept, &targets);
-        // A replaced occurrence restores to its name's wording, or, the
-        // name forgotten, to its own alias, which it shows as; its text may
-        // still be the alias of a group it left (render's edit).
+        // A replaced occurrence restores to its own name's words, or, that
+        // forgotten or holding none, to its alias; its text may still be
+        // the alias of a group it left (render's edit).
         let mut applied = Vec::new();
         for occurrence in &self.applied {
             let alias = at(&occurrence.range);
-            let before = if erased(&occurrence.name) {
-                primary(&occurrence.name)?
-            } else if live(&occurrence.name.name) {
-                wording_of(&occurrence.name)?
-            } else {
-                views[&occurrence.name.name].alias.clone()
-            };
+            let view = &views[&occurrence.name.name];
+            let before = (view.own(&occurrence.name.wording))
+                .map_or_else(|| view.alias.clone(), |(_, text)| text.to_string());
             let identity = store.identity(&occurrence.name.name);
             let category = views[&occurrence.name.name].category;
             // Text that is the alias of the group a merged name shows as
-            // was a merge's edit: a step on the group after the name's
-            // own, as the merge leaves it, so the name claims no alias of
-            // its group's.
+            // was replaced as the group: a step on it, so the name claims
+            // no alias of its group's.
             let root = store.root(&occurrence.name.name);
-            let own = &views[&occurrence.name.name].alias;
-            let step = |identity, before: &str, after: &str, predecessor| {
-                Arc::new(tracking::Step {
-                    identity,
-                    before: before.into(),
-                    after: after.into(),
-                    category,
-                    predecessor,
-                    name: None,
-                    pinned: false,
-                })
-            };
-            let merged =
-                root != occurrence.name.name && alias == store.view(&root).alias && alias != *own;
-            let step = match merged {
-                true => {
-                    let first = step(identity, &before, own, None);
-                    step(store.identity(&root), own, &alias, Some(first))
-                }
-                false => step(identity, &before, &alias, None),
-            };
+            let merged = root != occurrence.name.name
+                && alias == store.view(&root).alias
+                && alias != views[&occurrence.name.name].alias;
+            let step = Arc::new(tracking::Step {
+                identity: match merged {
+                    true => store.identity(&root),
+                    false => identity,
+                },
+                before: before.into(),
+                after: alias.into(),
+                category,
+                predecessor: None,
+                name: None,
+                pinned: false,
+            });
             applied.push(tracking::Applied {
                 id: occurrence.id,
                 range: occurrence.range.clone(),
@@ -1119,12 +997,17 @@ impl SavedReview {
             });
         }
         let assignments = (self.assignments.iter())
-            .filter(|a| live(&a.name))
+            // One still to decide stays apart from its wording's name, its
+            // own forgotten since.
+            .filter(|a| live(&a.name) || self.pending.iter().any(|m| m.range == a.range))
             .map(|a| tracking::Assignment {
                 id: a.id,
                 range: a.range.clone(),
                 identity: store.identity(&a.name),
-                name: None,
+                name: (a.wording.as_ref()).map(|wording| NameRef {
+                    name: a.name.clone(),
+                    wording: wording.clone(),
+                }),
             })
             .collect();
         let exclusions = (self.exclusions.iter())
@@ -1154,12 +1037,8 @@ impl SavedReview {
         }
         let mut normalized: Vec<(Category, String, u64)> = (variants.iter())
             .map(|v| {
-                let (_, target) = targets[&v.id];
-                (
-                    v.category,
-                    normalization_key(&v.original, v.category),
-                    target,
-                )
+                let key = normalization_key(&v.original, v.category);
+                (v.category, key, v.identity)
             })
             .collect();
         normalized.sort_by(|a, b| (a.0 as u8, &a.1, a.2).cmp(&(b.0 as u8, &b.1, b.2)));
@@ -1178,18 +1057,7 @@ impl SavedReview {
                 }
             })
             .collect();
-        // A proposal's identity has no name yet: `restore_names` gives it
-        // one, as discovery gives a wording it finds.
-        // Each with its wordings and the variants that spell them.
-        let mut proposals: Vec<Proposal> = (store.proposals.iter())
-            .map(|&(id, category, _)| {
-                let wordings = (variants.iter())
-                    .filter(|v| v.identity == id)
-                    .map(|v| (v.id, v.original.to_string()));
-                (id, category, wordings.collect::<Vec<_>>())
-            })
-            .collect();
-        identities.extend(proposals.iter().map(|&(id, category, _)| Identity {
+        identities.extend(store.proposals.iter().map(|&(id, category, _)| Identity {
             id,
             alias: String::new(),
             category,
@@ -1211,15 +1079,7 @@ impl SavedReview {
                 self.provenance_id,
                 history,
             ),
-            identities: IdentityStore::restored(
-                identities,
-                links,
-                keep,
-                automatic,
-                every_mention,
-                normalized,
-                sources,
-            ),
+            identities: IdentityStore::restored(identities, keep, every_mention, normalized),
             text_tokens: crate::discovery::alias_tokens(text),
             discovery_version: 0,
             names: Default::default(),
@@ -1228,7 +1088,6 @@ impl SavedReview {
             revision: Default::default(),
             awaiting_discovery,
             scanned: Default::default(),
-            grouped: Default::default(),
             roots: Default::default(),
             left_off: Vec::new(),
         };
@@ -1240,29 +1099,22 @@ impl SavedReview {
         if review.awaiting_discovery {
             review.refresh(text);
         }
-        proposals.retain(|(_, _, wordings)| !wordings.is_empty());
-        Ok((review, proposals))
+        Ok(review)
     }
 
-    /// This review moved by `by` into a table where `alias` gives a name's
-    /// alias, with `text`, the text it was saved with, as it reads there:
-    /// each reference mapped, each replaced occurrence given its name's
-    /// alias there and later positions moved by the difference. A Keep or
-    /// Not a name whose name did not come keeps no name, an owner pair
-    /// stays only when both its names came, and nothing is left off.
-    pub fn translated(
+    /// This review over a table where `alias` gives the alias a name shows,
+    /// none when it holds no such name, with `text`, the text it was saved
+    /// with, as it reads there: each reference as `now` gives it, each
+    /// replaced occurrence given its name's alias there and later positions
+    /// moved by the difference. A Keep or Not a name whose name is not there
+    /// keeps no name, and an owner pair stays only when both its names are.
+    pub fn rendered(
         mut self,
         text: &str,
-        by: &Translation,
+        now: &dyn Fn(&NameRef) -> NameRef,
         alias: &dyn Fn(&str) -> Option<String>,
     ) -> (SavedReview, String) {
-        let name = |id: &NameId| by.names.get(id).cloned().unwrap_or_else(|| id.clone());
-        let reference = |r: &NameRef| {
-            (by.wordings.get(r).cloned()).unwrap_or_else(|| NameRef {
-                name: name(&r.name),
-                wording: r.wording,
-            })
-        };
+        let there = |id: &NameId| alias(id).is_some();
         // The label each cue reads before the move: an alias the move
         // rewrites never becomes one (Decision 97).
         let labels: Vec<Option<Vec<Label>>> = (self.wordings.iter())
@@ -1271,14 +1123,12 @@ impl SavedReview {
             })
             .collect();
         for wording in &mut self.wordings {
-            wording.name = wording.name.as_ref().map(reference);
-            wording.own = wording.own.as_ref().map(name);
-            wording.seed = wording.seed.as_ref().map(reference);
+            wording.name = wording.name.as_ref().map(now);
         }
         // Each occurrence's new text, in source order.
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         for applied in &mut self.applied {
-            applied.name = reference(&applied.name);
+            applied.name = now(&applied.name);
             if let Some(alias) = alias(&applied.name.name)
                 && text.get(applied.range.clone()) != Some(alias.as_str())
             {
@@ -1286,18 +1136,15 @@ impl SavedReview {
             }
         }
         for assignment in &mut self.assignments {
-            assignment.name = name(&assignment.name);
+            if let Some(wording) = assignment.wording.take() {
+                let name = assignment.name.clone();
+                assignment.wording = Some(now(&NameRef { name, wording }).wording);
+            }
         }
         for exclusion in &mut self.exclusions {
-            exclusion.name = (exclusion.name.as_ref()).and_then(|id| by.names.get(id).cloned());
+            exclusion.name = exclusion.name.take().filter(&there);
         }
-        self.owners
-            .retain(|(a, b)| by.names.contains_key(a) && by.names.contains_key(b));
-        for (a, b) in &mut self.owners {
-            *a = name(a);
-            *b = name(b);
-        }
-        self.left_off.clear();
+        self.owners.retain(|(a, b)| there(a) && there(b));
         let mut moved = String::with_capacity(text.len());
         let mut from = 0;
         for (range, alias) in &edits {
@@ -1369,40 +1216,6 @@ fn moved_to(edits: &[(Range<usize>, usize)], at: usize, end: bool) -> usize {
     }
     at.saturating_add_signed(delta)
 }
-
-/// The policy's links: a wording's own where the identity its spelling
-/// leads to is not the one it shows as, or where propagation made it.
-/// Seeds come before the spellings that follow them.
-fn links(kept: &[(&SavedWording, String)], targets: &HashMap<u64, (u64, u64)>) -> Vec<(u64, u64)> {
-    let sources: HashMap<u64, Option<u64>> = kept.iter().map(|(w, _)| (w.id, w.source)).collect();
-    let depth = |id: u64| {
-        std::iter::successors(Some(id), |id| sources.get(id).copied().flatten())
-            .take(sources.len() + 1)
-            .count()
-    };
-    let mut order: Vec<&SavedWording> = kept.iter().map(|(w, _)| *w).collect();
-    order.sort_by_key(|w| (depth(w.id), w.id));
-    let mut links: BTreeMap<u64, u64> = BTreeMap::new();
-    for wording in order {
-        let (own, target) = targets[&wording.id];
-        // What the policy gives it now: the first link along its spelling.
-        let followed =
-            std::iter::successors(Some(wording.id), |id| sources.get(id).copied().flatten())
-                .take(sources.len() + 1)
-                .find_map(|id| links.get(&id).copied())
-                .unwrap_or(own);
-        // A user link keeps its seed (Decision 98), so one back to its seed
-        // stays the user's choice though the policy would give the same.
-        if followed != target || wording.automatic || wording.seed.is_some() {
-            links.insert(wording.id, target);
-        }
-    }
-    links.into_iter().collect()
-}
-
-/// A proposal's identity, its category, and its wordings with the variants
-/// that spell them: no name holds them yet.
-type Proposal = (u64, Category, Vec<(u64, String)>);
 
 /// The identities a restore makes: one per name, numbered from the saved
 /// review's next id in the order they are asked for.

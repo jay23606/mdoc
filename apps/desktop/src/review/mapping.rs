@@ -529,15 +529,17 @@ pub(super) enum MappingAction {
     Category(u64, Category),
     Owner(u64, Option<u64>),
     Merge(u64, u64),
-    AssignVariant(u64, u64),
     AssignCandidate(u64, Range<usize>, Option<u64>),
-    AssignApplied(u64, Option<u64>, bool),
+    AssignApplied(u64, Option<u64>),
     Scoped {
         identity: u64,
         ranges: Vec<Range<usize>>,
         target: Option<u64>,
         alias: Option<String>,
         category: Option<Category>,
+        /// How many mentions the user acts on: one decides nothing for
+        /// another, also when it is the only one.
+        scope: Scope,
     },
 }
 /// Pending mentions a mapping change also applies, as source ranges.

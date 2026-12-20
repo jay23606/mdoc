@@ -6,16 +6,24 @@
 //! the Vault's move writes its answer as one commit.
 use super::{
     MemoryNames, Name, NamesTable,
-    admit::{Incoming, Standing, Uses, admit},
-    rules::NewId,
+    admit::{Incoming, IncomingName, Uses, admit},
 };
 use crate::records::{HandedAlias, Handoff, Reply};
 use mdoc_pii::{
-    Review,
-    names::{NameError, NameId, NameRef, Translation},
-    saved::{RestoreError, SavedReview, SavedWording},
+    Recognizer, Review,
+    names::{NameError, NameId, NameRef, NewId, Standing, WordingId},
+    saved::{RestoreError, SavedAssignment, SavedReview, SavedWording},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// A name a document restores where it is, and no more where it goes, which
+/// forgot it, until a move back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedName {
+    pub id: NameId,
+    /// What the document and its replies restore for it now, else its alias.
+    pub text: String,
+}
 
 /// What a moving document holds, as stored.
 #[derive(Clone, Copy, Debug)]
@@ -36,15 +44,10 @@ pub struct Carried<'a> {
 pub struct Carry {
     pub text: String,
     pub review: SavedReview,
-    /// The replies whose tokens it changed, those alone.
-    pub replies: Vec<Reply>,
-    /// Its handoffs as they read in the table it joins, when a name of
-    /// one changed.
+    /// Its handoffs with this move's own entry, when it has one.
     pub handoffs: Option<Vec<Handoff>>,
     /// The table it joins, with what it brought.
     pub table: NamesTable,
-    /// This move's translation, inverted: an Undo carries it.
-    pub back: Translation,
     /// The names applied in its text whose alias changed.
     pub renumbered: usize,
     /// Whether a group merged where it was came apart where it goes: its
@@ -62,87 +65,163 @@ pub enum Refused {
     Review(RestoreError),
 }
 
-/// `carried`, from `from`, joining `to`: an empty table for a new Project
-/// and for an Unfiled document's first entry. `back`: for the Undo of a
-/// move, the `back` it returned.
+/// The names its replies' tokens name, and those its handoffs carried, so
+/// a late reply to that text still restores; a forgotten one never comes
+/// for a handoff's sake (#1776). A move's own entry names none: it guards
+/// aliases, and its names came for their text.
+fn answered(carried: &Carried<'_>, from: &NamesTable) -> Vec<NameId> {
+    let mut named: Vec<NameId> = Vec::new();
+    let tokens = (carried.replies.iter()).flat_map(|reply| &reply.tokens);
+    let handed = (carried.handoffs.iter().filter(|handoff| !handoff.moved))
+        .flat_map(|handoff| &handoff.aliases)
+        .filter_map(|alias| alias.name.as_ref())
+        .filter(|name| from.standing(name) == Standing::Live);
+    for name in (tokens.filter_map(|token| token.name.as_ref())).chain(handed) {
+        if !named.contains(name) {
+            named.push(name.clone());
+        }
+    }
+    named
+}
+
+/// The names `carried` restores in `from`, in its text, its replies or a
+/// late reply, that `to` forgot: what a move there asks about, each once.
+/// One merged into a name `to` forgot restores that name's words no more,
+/// so that name is asked about; else the one forgotten there itself.
+pub fn asked(carried: &Carried<'_>, from: &NamesTable, to: &NamesTable) -> Vec<AskedName> {
+    let answered = answered(carried, from);
+    let applied = carried.review.applied.iter().map(|at| &at.name.name);
+    let lost: HashSet<&str> = (applied.chain(&answered))
+        .filter(|id| from.standing(id) == Standing::Live)
+        .filter_map(|id| {
+            let shown = from.shown_id(id).unwrap_or(id);
+            match to.forgot(shown) {
+                true => Some(shown),
+                false => to.forgot(id).then_some(id.as_str()),
+            }
+        })
+        .collect();
+    (from.names.iter())
+        .filter(|name| lost.contains(name.id.as_str()))
+        .map(|name| {
+            let words = match from.shown_id(&name.id) == Some(name.id.as_str()) {
+                true => from.primary(&name.id),
+                // One merged here may have no word of its own left.
+                false => (from.own_primary(&name.id)).or_else(|| from.primary(&name.id)),
+            };
+            let words =
+                words.and_then(|at| from.name(&at.name)?.text(&at.wording).map(str::to_string));
+            AskedName {
+                id: name.id.clone(),
+                text: words.unwrap_or_else(|| name.alias.clone()),
+            }
+        })
+        .collect()
+}
+
+/// The names [`asked`] is about and each that is one with them and has the
+/// words the question shows: once told, the document restores none there.
+fn lost(carried: &Carried<'_>, from: &NamesTable, to: &NamesTable) -> Vec<NameId> {
+    let asked = asked(carried, from, to);
+    let same = |name: &Name, asked: &AskedName| {
+        let own = |id: &WordingId| !name.lent(id);
+        from.shown_id(&name.id) == from.shown_id(&asked.id)
+            && name.holding(&asked.text).is_some_and(own)
+    };
+    (from.names.iter())
+        .filter(|name| to.standing(&name.id) != Standing::Live)
+        .filter(|name| asked.iter().any(|asked| same(name, asked)))
+        .map(|name| name.id.clone())
+        .collect()
+}
+
+/// `carried`, from `from`, joining `joins`: an empty table for a new Project
+/// and for an Unfiled document's first entry.
 pub fn carry(
     carried: Carried<'_>,
     from: &NamesTable,
-    mut to: NamesTable,
-    back: Option<&Translation>,
+    joins: NamesTable,
     new_id: NewId<'_>,
 ) -> Result<Carry, Refused> {
-    let mut named: Vec<NameId> = Vec::new();
-    for reply in carried.replies {
-        for name in (reply.tokens.iter()).filter_map(|token| token.name.as_ref()) {
-            if !named.contains(name) {
-                named.push(name.clone());
-            }
-        }
-    }
-    // A name its handoffs carried comes as a reply token's does, so a late
-    // reply to that text still restores; a forgotten one never comes for
-    // a handoff's sake, nor its wording (#1776).
-    // A move's own entry brings none: it guards aliases, and its names
-    // came for their text.
-    for handoff in (carried.handoffs.iter()).filter(|handoff| !handoff.moved) {
-        for name in (handoff.aliases.iter()).filter_map(|alias| alias.name.as_ref()) {
-            if from.standing(name) == Standing::Live && !named.contains(name) {
-                named.push(name.clone());
-            }
-        }
-    }
+    let named = answered(&carried, from);
+    let lost = lost(&carried, from, &joins);
     let review = carried.review;
     // It opens over its text and the table it leaves, or it does not move:
     // every range on the text, every id a name there.
     let door = MemoryNames::of(from.clone());
     Review::restore_names(review.clone(), carried.text, door, 0).map_err(Refused::Review)?;
-    // A user link's seed (Decision 98) comes with its wording only when
-    // its slot holds the spelling the link moved; else, as a slot a saver
-    // fell back to, as its name alone, so no wording the document does
-    // not use leaves the table (names-moves.md, What comes).
-    let spelling = |r: &NameRef| {
-        (from.name(&r.name))
-            .and_then(|name| name.wordings.get(r.wording as usize))
-            .and_then(Option::as_deref)
-    };
-    let holds = |wording: &SavedWording, seed: &NameRef| {
-        let moved = wording.name.as_ref().and_then(spelling);
-        moved.is_some() && spelling(seed) == moved
-    };
     // A wording with no mention, pending or replaced through it, and no
     // mark of its own, is one the open review keeps of its table, not one
     // the document uses: it brings nothing, and it does not move unless
     // what it names comes for another use (#1581, seed 42000019).
     let pending: HashSet<u64> = review.pending.iter().map(|m| m.wording).collect();
     let sources: HashSet<u64> = review.wordings.iter().filter_map(|w| w.source).collect();
-    // A move back adds no wording to the table the document left
-    // (#1781, seed 1000621): text matched only by the table it leaves,
-    // of a name the table it returns to never held (`back` does not map
-    // it), is no use; one the document's own finding found, a mark or a
-    // replacement still is.
-    let found = |wording: &SavedWording| {
-        let back_holds = |r: &NameRef| back.is_none_or(|back| back.names.contains_key(&r.name));
-        (!wording.mentions.is_empty() || pending.contains(&wording.id))
-            && (wording.detected || wording.name.as_ref().is_none_or(back_holds))
+    // A move brings no one the document does not use (#1781): someone only
+    // the table it leaves matched in the text, of a name the table it joins
+    // does not hold, is no use, a form of theirs neither. One the
+    // document's own finding found, one the user decided, a mark or a
+    // replacement still is, with every find of theirs: apart from the
+    // others, one would be someone else there.
+    let placed =
+        |wording: &SavedWording| !wording.mentions.is_empty() || pending.contains(&wording.id);
+    let group = |id: &str| from.shown_id(id).unwrap_or(id).to_string();
+    let own = |wording: &&SavedWording| {
+        let decided = |r: &NameRef| {
+            let text = from.name(&r.name).and_then(|name| name.text(&r.wording));
+            text.is_some_and(|text| !from.movable(&r.name, text))
+        };
+        placed(wording)
+            && (wording.detected && wording.recognizer != Some(Recognizer::Propagation)
+                || wording.keep.is_some()
+                || wording.name.as_ref().is_some_and(decided))
     };
+    let brought: HashSet<String> = (review.wordings.iter().filter(own))
+        .filter_map(|wording| wording.name.as_ref())
+        .chain(review.applied.iter().map(|at| &at.name))
+        .map(|at| &at.name)
+        .chain(review.assignments.iter().map(|pin| &pin.name))
+        .filter(|id| from.standing(id) == Standing::Live)
+        .map(|id| group(id))
+        .collect();
+    let theirs = |r: &NameRef| {
+        joins.standing(&r.name) == Standing::Live || brought.contains(&group(&r.name))
+    };
+    let found =
+        |wording: &SavedWording| placed(wording) && wording.name.as_ref().is_none_or(theirs);
     let in_use = |wording: &SavedWording| {
         found(wording)
             || sources.contains(&wording.id)
             || wording.keep.is_some()
-            || wording.seed.is_some()
             || wording.own.is_some()
-            || wording.managed
+            || wording.managed && wording.name.as_ref().is_none_or(theirs)
     };
     // A find still pending on a wording that is of no use comes as a find
     // of no name, as a fresh detection does: no wording of the table it
     // leaves enters the one it joins (#1781), and the name the text shows
     // stays to decide, so nothing counts the document Ready with it (#1820,
     // seed 1001001). One an applied occurrence names comes with that name.
-    // As at an open there: one of a name forgotten since goes, and one
-    // whose wording was erased since goes with discovery to look again.
+    // As at an open there: one whose wording was corrected since goes with
+    // discovery to look again. One of a name forgotten, here or where it
+    // goes, is found again there, as no name's (#1996).
+    let corrected = |r: &NameRef| {
+        let name = from.name(&r.name).filter(|name| !name.forgotten);
+        name.is_some_and(|name| {
+            name.now(&r.wording)
+                .is_none_or(|(now, _)| *now != r.wording)
+        })
+    };
     let mut unnamed = review.clone();
+    unnamed.unname(|wording, at| {
+        let name = from.name(&at.name)?;
+        let open = match name.forgotten {
+            true => wording.keep != Some(true),
+            false => joins.forgot(&at.name) || lost.contains(&at.name),
+        };
+        open.then_some(name.category)
+    });
     for wording in &mut unnamed.wordings {
+        unnamed.awaiting_discovery |= (found(wording) || pending.contains(&wording.id))
+            && wording.name.as_ref().is_some_and(corrected);
         let applied = |r: &NameRef| review.applied.iter().any(|applied| applied.name == *r);
         let Some(name) = (wording.name.as_ref())
             .filter(|r| pending.contains(&wording.id) && !applied(r))
@@ -153,8 +232,7 @@ pub fn carry(
         if in_use(wording) {
             continue;
         }
-        if spelling(name).is_none() {
-            unnamed.awaiting_discovery = true;
+        if corrected(name) {
             continue;
         }
         let category = from.name(&name.name).map(|name| name.category);
@@ -162,56 +240,55 @@ pub fn carry(
         wording.name = None;
     }
     let review = &unnamed;
+    let pinned = |pin: &SavedAssignment| {
+        Some(NameRef {
+            name: pin.name.clone(),
+            wording: pin.wording.clone()?,
+        })
+    };
     let refs: Vec<NameRef> = (review.wordings.iter())
         .filter(|wording| in_use(wording))
-        .flat_map(|wording| {
-            let seed = (wording.seed.iter()).filter(|seed| holds(wording, seed));
-            wording.name.iter().chain(seed)
-        })
+        .filter_map(|wording| wording.name.as_ref())
         .chain(review.applied.iter().map(|applied| &applied.name))
         .cloned()
+        .chain(review.assignments.iter().filter_map(pinned))
         .collect();
     // A managed surname's own is a name, never a wording of it
-    // (Decision 100): it comes as an assignment's name does, with no
-    // wording.
+    // (Decision 100): it comes with no wording.
     let assigned: Vec<NameId> = (review.assignments.iter())
         .map(|assignment| assignment.name.clone())
         .chain((review.wordings.iter()).filter_map(|wording| wording.own.clone()))
-        .chain((review.wordings.iter()).filter_map(|wording| {
-            let seed = wording.seed.as_ref()?;
-            (!holds(wording, seed)).then(|| seed.name.clone())
-        }))
         .collect();
     let uses = Uses {
         refs: &refs,
         assigned: &assigned,
         replies: &named,
+        lost: &lost,
     };
-    let mut incoming = Incoming::of(from, &uses, back);
-    // Decision 60 reads the alias a forgotten name has in the text, which a
-    // rename at the source before the Forget left as it was: the held
-    // one's if the text shows it, else the first it shows (#1589 lane 1,
-    // finding 2). With no occurrence, its alias at the source.
+    let mut incoming = Incoming::of(from, &uses, &joins);
+    // One that comes forgotten keeps the alias the text shows for it, which
+    // a rename at the source before the Forget left as it was.
     for name in incoming.names.iter_mut().filter(|name| name.forgotten) {
-        let held = to.name(&name.id).filter(|held| held.forgotten());
-        let shown: Vec<&str> = (review.applied.iter())
+        let alias = (review.applied.iter())
             .filter(|applied| applied.name.name == name.id)
-            .filter_map(|applied| carried.text.get(applied.range.clone()))
-            .collect();
-        let alias = (shown.iter())
-            .find(|text| held.is_some_and(|held| held.alias == **text))
-            .or(shown.first());
+            .find_map(|applied| carried.text.get(applied.range.clone()));
         if let Some(alias) = alias.filter(|alias| **alias != name.alias) {
             let generated = mdoc_pii::restore::parse_alias(alias);
             name.custom = generated.is_none_or(|(category, _)| category != name.category);
             name.alias = alias.to_string();
         }
     }
-    let by = admit(&incoming, &mut to, back, new_id).map_err(Refused::Names)?;
+    let mut to = joins.clone();
+    admit(&incoming, &mut to).map_err(Refused::Names)?;
+    let came = |id: &str| to.name(id).is_some();
     let mut landed: HashMap<&str, &str> = HashMap::new();
-    let apart = (by.names.iter()).any(|(was, is)| match (from.shown_id(was), to.shown_id(is)) {
-        (Some(group), Some(there)) => *landed.entry(group).or_insert(there) != there,
-        _ => false,
+    // One forgotten there is in no group.
+    let live = |name: &&IncomingName| to.standing(&name.id) == Standing::Live;
+    let apart = (incoming.names.iter().filter(live)).any(|name| {
+        match (from.shown_id(&name.id), to.shown_id(&name.id)) {
+            (Some(group), Some(there)) => *landed.entry(group).or_insert(there) != there,
+            _ => false,
+        }
     });
 
     // The alias a name shows where the document goes: its group's, or its
@@ -226,28 +303,23 @@ pub fn carry(
     // (#1781). Only this move's collisions, each once; below, the earlier
     // aliases it drops.
     let mut collided: Vec<HandedAlias> = Vec::new();
+    let lives = |id: &str| (from.standing(id) == Standing::Live).then(|| id.to_string());
     for applied in &review.applied {
-        let id = match by.wordings.get(&applied.name) {
-            Some(to) => to.name.clone(),
-            None => (by.names.get(&applied.name.name))
-                .unwrap_or(&applied.name.name)
-                .clone(),
-        };
+        let id = applied.name.name.clone();
         let shown = carried.text.get(applied.range.clone());
         if let Some(alias) = alias(&id)
             && shown != Some(alias.as_str())
         {
             // A forgotten name's occurrence collides too, recorded as no
-            // one: its id restores nothing, and no id is recorded for it.
+            // one.
             if let Some(shown) = shown
                 && let Some(holder) = to.alias_holder(shown)
                 && to.shown_id(holder) != to.shown_id(&id)
                 && !collided.iter().any(|entry| entry.alias == shown)
             {
-                let live = from.standing(&applied.name.name) == Standing::Live;
                 collided.push(HandedAlias {
                     alias: shown.to_string(),
-                    name: live.then(|| id.clone()),
+                    name: lives(&id),
                 });
             }
             renumbered.insert(id);
@@ -260,9 +332,7 @@ pub fn carry(
     // they were merged, and a forgotten name showed them until the Forget,
     // which keeps its links (#1870).
     for name in &incoming.names {
-        let Some(is) = by.names.get(&name.id) else {
-            continue;
-        };
+        let is = &name.id;
         let had = (linked(from, &name.id).into_iter())
             .flat_map(|was| std::iter::once(&was.alias).chain(&was.earlier));
         for had in had {
@@ -272,7 +342,7 @@ pub fn carry(
             }
             collided.push(HandedAlias {
                 alias: had.clone(),
-                name: (!name.forgotten).then(|| is.clone()),
+                name: lives(is),
             });
         }
     }
@@ -287,61 +357,39 @@ pub fn carry(
             ) else {
                 continue;
             };
-            let Some(is) = by.names.get(name) else {
+            if !came(name) {
                 continue;
-            };
+            }
             let alias = mdoc_pii::restore::alias_key(&views, written);
             let other =
-                (to.alias_holder(&alias)).is_some_and(|at| to.shown_id(at) != to.shown_id(is));
+                (to.alias_holder(&alias)).is_some_and(|at| to.shown_id(at) != to.shown_id(name));
             if other && !collided.iter().any(|entry| entry.alias == alias) {
-                let live = from.standing(name) == Standing::Live;
                 collided.push(HandedAlias {
                     alias,
-                    name: live.then(|| is.clone()),
+                    name: lives(name),
                 });
             }
         }
     }
     let mut review = review.clone();
     review.wordings.retain(|wording| {
-        in_use(wording) || (wording.name.as_ref()).is_none_or(|r| by.wordings.contains_key(r))
+        in_use(wording) || (wording.name.as_ref()).is_none_or(|r| holds_now(&to, r))
     });
     // A mention pending on a wording left behind goes with it.
     let left: HashSet<u64> = review.wordings.iter().map(|w| w.id).collect();
     review
         .pending
         .retain(|mention| left.contains(&mention.wording));
-    let (review, text) = review.translated(carried.text, &by, &alias);
-
-    // A token's name that did not come, one the source never held, names
-    // no one there: it keeps no id the table it joins may give another.
-    let replies = (carried.replies.iter())
-        .filter_map(|reply| {
-            let moved: Vec<_> = (reply.tokens.iter())
-                .map(|token| {
-                    let mut token = token.clone();
-                    token.name = (token.name.as_ref()).and_then(|id| by.names.get(id).cloned());
-                    token
-                })
-                .collect();
-            (moved != reply.tokens).then(|| Reply {
-                tokens: moved,
-                ..reply.clone()
-            })
-        })
-        .collect();
-    // Likewise each handed-out alias: a name that did not come names no
-    // one there, and its alias stays recorded as handed out.
-    let moved: Vec<Handoff> = (carried.handoffs.iter())
-        .map(|handoff| {
-            let mut handoff = handoff.clone();
-            for alias in &mut handoff.aliases {
-                alias.name = (alias.name.as_ref()).and_then(|id| by.names.get(id).cloned());
-            }
-            handoff
-        })
-        .collect();
-    let mut moved = moved;
+    // Each reference as the wording it stands for now: a corrected one's
+    // old wording stays behind.
+    let now = |r: &NameRef| NameRef {
+        name: r.name.clone(),
+        wording: (from.name(&r.name).and_then(|name| name.now(&r.wording)))
+            .map_or_else(|| r.wording.clone(), |(now, _)| now.clone()),
+    };
+    review.left_off.clear();
+    let (review, text) = review.rendered(carried.text, &now, &alias);
+    let mut moved = carried.handoffs.to_vec();
     if !collided.is_empty() {
         moved.push(Handoff {
             id: new_id().map_err(Refused::Names)?,
@@ -354,10 +402,8 @@ pub fn carry(
     Ok(Carry {
         text,
         review,
-        replies,
         handoffs,
         table: to,
-        back: inverted(&by),
         renumbered: renumbered.len(),
         apart,
     })
@@ -377,18 +423,7 @@ fn linked<'a>(table: &'a NamesTable, id: &str) -> Vec<&'a Name> {
     on
 }
 
-/// `by` read the other way: two incoming names never become one, nor two
-/// wordings.
-fn inverted(by: &Translation) -> Translation {
-    Translation {
-        names: (by.names.iter())
-            .map(|(from, to)| (to.clone(), from.clone()))
-            .collect(),
-        wordings: (by.wordings.iter())
-            .map(|(from, to)| (to.clone(), from.clone()))
-            .collect(),
-    }
+/// Whether `table` holds the wording `r` refers to, live.
+fn holds_now(table: &NamesTable, r: &NameRef) -> bool {
+    (table.name(&r.name)).is_some_and(|name| !name.forgotten && name.now(&r.wording).is_some())
 }
-
-#[cfg(test)]
-mod tests;

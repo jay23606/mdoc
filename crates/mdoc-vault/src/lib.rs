@@ -28,6 +28,7 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 mod clock;
+mod disk;
 mod manifest;
 pub mod names;
 mod original;
@@ -38,7 +39,9 @@ mod vault;
 
 #[cfg(all(debug_assertions, feature = "headless-renders"))]
 pub use clock::{pin_clock_for_renders, stamp_for_renders, time_for_renders};
-pub use names::{MemoryNames, NamesTable, Owner, VaultNames};
+#[cfg(feature = "test-support")]
+pub use disk::skip_disk_sync;
+pub use names::{MemoryNames, NamesTable, Owner, TableReplies, VaultNames};
 pub use original::{OriginalReader, source_sha256};
 pub use records::{
     Colour, Document, DocumentOrigin, DocumentSummary, HandedAlias, Handoff, NameToken,
@@ -47,8 +50,8 @@ pub use records::{
 };
 pub use vault::{
     ACTIVITY_KEPT, AiActivity, AiEvent, AiRead, AiText, Delivered, Exported, Fault, FaultHook,
-    ManifestCheck, MoveUndo, Moved, NewDelivery, ORIGINALS, ProjectDocuments, ReadAt, Readiness,
-    ReplyChoice, ReplyHandle, Saved, Stage, StagedImport, Vault, WriteStep,
+    ManifestCheck, Move, MoveUndo, Moved, NewDelivery, ORIGINALS, ProjectDocuments, ReadAt,
+    Readiness, ReplyChoice, ReplyHandle, Saved, Stage, StagedImport, Vault, WriteStep,
 };
 
 use std::io;

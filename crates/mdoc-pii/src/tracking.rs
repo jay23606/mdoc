@@ -181,10 +181,12 @@ fn copied<T: Clone>(
     }
     (moved, doubled)
 }
-fn merge<T>(items: &mut Vec<T>, added: Vec<T>, key: impl Fn(&T) -> usize) {
+fn merge<T>(items: &mut Vec<T>, mut added: Vec<T>, key: impl Fn(&T) -> usize) {
     if added.is_empty() {
         return;
     }
+    // A step that keeps or lifts twice has two runs of them.
+    added.sort_by_key(&key);
     let mut left = std::mem::take(items).into_iter().peekable();
     let mut right = added.into_iter().peekable();
     let mut result = Vec::with_capacity(left.len() + right.len());
@@ -239,7 +241,16 @@ impl Tracking {
                         .any(|a| a.identity == id)
             })
     }
-    pub(crate) fn forget_identity(&mut self, id: u64, keep_applied: bool) {
+    /// What is kept or not a name names `id` no more, in every state: its
+    /// name was forgotten. Its replaced occurrences and pins stay.
+    pub(crate) fn disown(&mut self, id: u64) {
+        let held = (self.journal.values_mut())
+            .flat_map(|delta| (delta.removed_keeps.iter_mut()).chain(&mut delta.added_keeps));
+        for kept in (self.exclusions.iter_mut().chain(held)).filter(|e| e.identity == Some(id)) {
+            kept.identity = None;
+        }
+    }
+    pub(crate) fn forget_identity(&mut self, id: u64) {
         let keep = |applied: &Applied| {
             let mut step = Some(applied.step.as_ref());
             while let Some(current) = step {
@@ -250,21 +261,14 @@ impl Tracking {
             }
             true
         };
-        if !keep_applied {
-            self.applied.retain(keep);
-        }
+        self.applied.retain(keep);
         self.assignments
             .retain(|assignment| assignment.identity != id);
         self.exclusions
             .retain(|excluded| excluded.identity != Some(id));
         for delta in self.journal.values_mut() {
-            // Kept, its replaced occurrences stay in every state: Undo and
-            // Redo carry them as they carry the text, so a travel's
-            // render finds them (#1698; Codex on #1708).
-            if !keep_applied {
-                delta.removed.retain(keep);
-                delta.added.retain(keep);
-            }
+            delta.removed.retain(keep);
+            delta.added.retain(keep);
             delta
                 .removed_keeps
                 .retain(|excluded| excluded.identity != Some(id));
@@ -827,6 +831,24 @@ impl Tracking {
             delta.added_assignments.push(assignment.clone());
         }
         merge(&mut self.assignments, vec![assignment], |a| a.range.start);
+    }
+    /// The pin at `range` is of `identity`, named `name`, in every state that
+    /// has it: its own name was forgotten.
+    pub(crate) fn repin(
+        &mut self,
+        range: &Range<usize>,
+        identity: u64,
+        name: Option<crate::names::NameRef>,
+    ) {
+        let Some(id) = self.assignment(range).map(|pin| pin.id) else {
+            return;
+        };
+        let held = (self.journal.values_mut()).flat_map(|delta| {
+            (delta.removed_assignments.iter_mut()).chain(&mut delta.added_assignments)
+        });
+        for pin in (self.assignments.iter_mut().chain(held)).filter(|pin| pin.id == id) {
+            (pin.identity, pin.name) = (identity, name.clone());
+        }
     }
     /// Identity correction retains the original, rather than adding an alias as
     /// another restoration layer. Undo still retains the previous exact Step.

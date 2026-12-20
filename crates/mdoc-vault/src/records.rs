@@ -386,7 +386,7 @@ fn names_used(review: &SavedReview) -> Vec<NameId> {
     let names: std::collections::BTreeSet<&NameId> = (review.wordings.iter())
         .flat_map(|wording| {
             let mentioned = !wording.mentions.is_empty() || pending.contains(&wording.id);
-            (wording.name.iter().chain(&wording.seed))
+            (wording.name.iter())
                 .filter(move |_| mentioned)
                 .map(|r| &r.name)
                 .chain(&wording.own)
@@ -541,8 +541,7 @@ pub struct Handoff {
 }
 
 /// An alias a handoff carried and the name it read in the table it left
-/// from, translated by each move since; `None`: it names no one where the
-/// document is now.
+/// from; `None`: no one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedAlias {
     pub alias: String,

@@ -315,10 +315,8 @@ fn a_wording_left_off_or_forgotten_is_not_proposed() {
     let mut other = Review::default();
     other.set_names(door.clone());
     other.refresh(text);
-    let left_off = NameRef {
-        name: ann,
-        wording: 0,
-    };
+    let wording = door.name(&ann).unwrap().holding("Ann").unwrap().clone();
+    let left_off = NameRef { name: ann, wording };
     assert_eq!(other.propose_known_but(text, &[left_off]), 1);
     assert_eq!(proposed(&other), [("Bob".into(), "PERSON_2".into())]);
 
@@ -403,16 +401,13 @@ fn a_restorable_map_holds_its_pending_wordings_beside_its_names() {
     );
 }
 
-/// A name its door forgot elsewhere is forgotten here once the review
-/// follows its door (`follow_forgotten`, #1624): its identity goes, and
-/// the names it did not forget stay.
+/// #1996: a name forgotten while its document is open leaves every mention
+/// the user decided nothing about to decide.
 #[test]
-fn a_review_follows_a_forget_its_door_made_elsewhere() {
+fn a_forget_takes_no_undecided_mention_of_an_open_document() {
     let (mut review, _) = merged_and_forgotten();
-    assert!(crate::tests::called(&review, "PERSON_3").is_some());
     review.follow_forgotten();
-    assert!(crate::tests::called(&review, "PERSON_3").is_none());
-    assert!(crate::tests::called(&review, "PERSON_1").is_some());
+    assert_eq!(review.remaining(), 3);
 }
 
 /// Codex on #1720, finding 1: a token written as one name's exact alias
@@ -427,7 +422,9 @@ fn an_exact_custom_alias_wins_over_a_loose_generated_spelling() {
             custom,
             earlier: Vec::new(),
             category: Category::Person,
-            wordings: vec![(0, wording.into())],
+            wordings: vec![("0".into(), wording.into())],
+            held: Vec::new(),
+            corrected: Vec::new(),
             forgotten: false,
             merged_into: into.map(Into::into),
         };
@@ -452,7 +449,8 @@ fn over(door: Arc<dyn Names>, text: &str) -> Review {
 #[test]
 fn a_name_in_use_has_its_new_wording_proposed() {
     let (mut review, mut editor, door, _, bob) = ann_and_bob();
-    door.add_wording(&bob, "Bobby").unwrap();
+    door.add_wording(&bob, "Bobby", crate::names::How::Found)
+        .unwrap();
     editor.step(&mut review, &[(22..22, " Bobby left.".into())]);
     assert_eq!(review.propose_known(&editor.text), 1);
     assert_eq!(proposed(&review), [("Bobby".into(), "PERSON_2".into())]);
@@ -480,7 +478,7 @@ fn a_merged_name_s_wording_is_proposed_under_its_group() {
     let mut left = over(door, text);
     let off = NameRef {
         name: lee.name.clone(),
-        wording: 1,
+        wording: (left.names().name(&lee.name).unwrap().wordings[1].0).clone(),
     };
     left.propose_known_but(text, &[off]);
     let wordings: Vec<String> = proposed(&left).into_iter().map(|(w, _)| w).collect();
@@ -730,10 +728,7 @@ fn a_group_forgotten_whole_shows_each_name_as_itself_at_once() {
     editor.render(&mut review, rendering);
     assert_eq!(editor.text, "PERSON_1 met PERSON_1.");
     crate::tests::forget_in_door(&mut review, &ann);
-    // Neither name has an identity here now, so no render of names
-    // corrects it: the forgotten names' own render does.
-    assert!(review.rendering(&editor.text.clone()).unwrap().is_empty());
-    let rendering = review.rendering_forgotten(review.forgotten(), &editor.text.clone());
+    let rendering = review.rendering(&editor.text.clone()).unwrap();
     editor.render(&mut review, rendering);
     assert_eq!(editor.text, "PERSON_1 met PERSON_2.");
 }

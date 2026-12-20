@@ -249,7 +249,11 @@ fn a_moved_document_is_not_ready_until_saved_ready_again() {
     let letter = document(&vault, Some(&from), "PERSON_1 signed.");
     save_ready(&vault, &letter);
 
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     assert_eq!(vault.readiness(&letter).unwrap(), Readiness::NotReviewed);
     save_ready(&vault, &letter);
     assert_eq!(
@@ -352,7 +356,11 @@ fn text_for_ai_in_refuses_a_document_of_another_project_or_unfiled() {
             "{id}"
         );
     }
-    vault.move_document(&letter, Some(&other)).unwrap();
+    vault
+        .move_document(&letter, Some(&other), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     assert!(matches!(
         vault.text_for_ai_in(&shared, &letter),
         Err(VaultError::NotFound { .. })
@@ -443,7 +451,7 @@ fn a_closed_document_leaves_with_its_names_aliases_as_they_are_now() {
             range: 0.."PERSON_1".len(),
             name: NameRef {
                 name: anna.id.clone(),
-                wording: anna.wordings[0].0,
+                wording: anna.wordings[0].0.clone(),
             },
         }],
         next_id: 2,
@@ -467,8 +475,8 @@ fn a_closed_document_leaves_with_its_names_aliases_as_they_are_now() {
 
 /// Before the Vault (docs/specs/names-commit.md): names made in memory
 /// join a new Unfiled document's table, or a Project's, in one
-/// transaction; an alias held there is given up for one that is free, and
-/// the answer maps each incoming id and wording.
+/// transaction, under the ids they have; an alias held there is given up
+/// for one that is free.
 #[test]
 fn names_made_before_the_vault_join_the_owners_table() {
     use mdoc_vault::names::{Incoming, IncomingName};
@@ -481,42 +489,45 @@ fn names_made_before_the_vault_join_the_owners_table() {
             custom: false,
             category: Category::Person,
             forgotten: false,
-            wordings: vec![(0, "Ann Lee".into())],
-            slots: 1,
+            wordings: vec![mdoc_pii::names::Wording::new("Ann Lee")],
             merged_into: None,
+            decided: Default::default(),
+            renamed: Default::default(),
         }],
+        grouped: Default::default(),
     };
 
     let note = document(&vault, None, "");
     let own = Owner::Document(note.clone());
-    let by = vault.admit_new(&own, &incoming).unwrap();
+    vault.admit_new(&own, &incoming).unwrap();
     let names = vault.names(&own).unwrap().names();
     assert_eq!(names.len(), 1);
-    assert_eq!(by.names["made-in-memory"], names[0].id);
+    assert_eq!(names[0].id, "made-in-memory");
     assert_eq!(names[0].alias, "PERSON_1");
 
     let project = project_with(&vault, &[person("PERSON_1", &["Bob Hart"])]);
     let theirs = Owner::Project(project);
-    let by = vault.admit_new(&theirs, &incoming).unwrap();
+    vault.admit_new(&theirs, &incoming).unwrap();
     let names = vault.names(&theirs).unwrap().names();
-    let ann = names
-        .iter()
-        .find(|n| n.id == by.names["made-in-memory"])
-        .unwrap();
+    let ann = names.iter().find(|n| n.id == "made-in-memory").unwrap();
     assert_eq!(names.len(), 2);
     assert_ne!(ann.alias, "PERSON_1", "Bob holds it there");
 }
 
 /// A review over `text` whose one replaced occurrence, `range`, is name
-/// `name`'s wording 0.
-fn applied_review(range: std::ops::Range<usize>, name: &str) -> mdoc_pii::saved::SavedReview {
+/// `name`'s wording `wording`.
+fn applied_review(
+    range: std::ops::Range<usize>,
+    name: &str,
+    wording: &str,
+) -> mdoc_pii::saved::SavedReview {
     mdoc_pii::saved::SavedReview {
         applied: vec![mdoc_pii::saved::SavedApplied {
             id: 1,
             range,
             name: mdoc_pii::names::NameRef {
                 name: name.into(),
-                wording: 0,
+                wording: wording.into(),
             },
         }],
         next_id: 2,
@@ -568,7 +579,7 @@ fn a_name_renamed_to_another_names_wording_does_not_leave() {
     let owner = Owner::Project(project.clone());
     let anna = vault.names(&owner).unwrap().names().remove(0);
     let letter = document(&vault, Some(&project), "PERSON_1 signed.");
-    let review = applied_review(0..8, &anna.id);
+    let review = applied_review(0..8, &anna.id, &anna.wordings[0].0);
     (vault.update_document(&letter, |d| d.review = Some(review))).unwrap();
     save_ready(&vault, &letter);
     assert_eq!(vault.readiness(&letter).unwrap(), Readiness::Ready);
@@ -589,7 +600,7 @@ fn a_review_that_does_not_open_is_not_ready() {
     let vault = folder.open();
     let project = project_with(&vault, &[person("PERSON_1", &["Anna Petrova"])]);
     let letter = document(&vault, Some(&project), "PERSON_1 signed.");
-    let review = applied_review(0..8, "0123456789abcdef0123456789abcdef");
+    let review = applied_review(0..8, "0123456789abcdef0123456789abcdef", "");
     (vault.update_document(&letter, |d| d.review = Some(review))).unwrap();
     save_ready(&vault, &letter);
     assert_eq!(vault.readiness(&letter).unwrap(), Readiness::NotReviewed);

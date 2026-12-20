@@ -7,7 +7,7 @@ use crate::{
     clock::now,
     is_id,
     manifest::{Entry, Record, reply_path},
-    names::{self, Incoming, NamesTable, Owner, Uses, admit},
+    names::{self, Incoming, NamesTable, Owner, TableReplies, Uses, admit},
     new_id,
     records::{
         Document, DocumentOrigin, DocumentSummary, NameToken, NewDocument, NewReply, Project,
@@ -16,7 +16,7 @@ use crate::{
 };
 use mdoc_pii::{
     Category,
-    names::{NameError, NameId},
+    names::NameId,
     restore::{RestoredText, alias_key, parse_alias},
 };
 use std::{io, path::PathBuf};
@@ -278,8 +278,8 @@ impl Vault {
 
     /// Gives `alias` the name `name` in reply `id` alone (#1785): each of
     /// its tokens there that restores no one reads `name` from now on, as
-    /// a binding the reply was saved with does, so an edit keeps it and a
-    /// move translates it. The table, handoffs and other replies are left
+    /// a binding the reply was saved with does, so an edit and a move keep
+    /// it. The table, handoffs and other replies are left
     /// as they were. [`VaultError::NotAChoice`] for a name
     /// [`Self::reply_choices`] does not offer, or when no token of `alias`
     /// restores no one; nothing is written then.
@@ -398,16 +398,11 @@ impl Vault {
             refs: &[],
             assigned: &[],
             replies: &named,
+            lost: &[],
         };
         let mut own = NamesTable::default();
-        let mut new_id = || new_id().map_err(|e| NameError::Store(e.to_string()));
-        admit(
-            &Incoming::of(&from, &uses, None),
-            &mut own,
-            None,
-            &mut new_id,
-        )
-        .map_err(|error| VaultError::Names(error.to_string()))?;
+        admit(&Incoming::of(&from, &uses, &own), &mut own)
+            .map_err(|error| VaultError::Names(error.to_string()))?;
         own.revision = 1;
         let put = |kind, plain: Vec<u8>| CommitEntry::Put {
             kind,
@@ -619,17 +614,14 @@ pub struct ReplyChoice {
 fn choices(table: &NamesTable, alias: &str) -> Vec<ReplyChoice> {
     let category = parse_alias(&alias_key(&table.views(), alias)).map(|(category, _)| category);
     (table.names.iter())
-        .filter(|name| !name.forgotten() && table.shown_id(&name.id) == Some(name.id.as_str()))
+        .filter(|name| !name.forgotten && table.shown_id(&name.id) == Some(name.id.as_str()))
         .filter(|name| category.is_none_or(|category| name.category == category))
         .filter_map(|name| {
             let primary = table.primary(&name.id)?;
-            let wording = table
-                .name(&primary.name)?
-                .wordings
-                .get(primary.wording as usize)?;
+            let wording = table.name(&primary.name)?.text(&primary.wording)?;
             Some(ReplyChoice {
                 name: name.id.clone(),
-                wording: wording.clone()?,
+                wording: wording.to_string(),
                 category: name.category,
             })
         })

@@ -68,7 +68,11 @@ fn notes_are_kept_through_saves_moves_and_a_reopen() {
         mdoc_vault::Saved::Skipped
     );
     let memo = project(&vault, "Memo", &[]);
-    vault.move_document(&id, Some(&memo)).unwrap();
+    vault
+        .move_document(&id, Some(&memo), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     drop(vault);
     let vault = folder.open();
     let stored = vault.document(&id).unwrap();
@@ -246,10 +250,15 @@ fn an_unfiled_reply_promotes_into_unfiled_with_its_names() {
     assert_eq!(promoted.markdown, "Boris Ivanov thanks Anna Petrova.");
     // Its own table is written with it, in one commit.
     let own = (vault.names_table(&ReplyOwner::Document(promoted.id.clone()))).unwrap();
-    let names: Vec<(String, Vec<Option<String>>)> = (own.names.iter())
-        .map(|name| (name.alias.clone(), name.wordings.clone()))
+    let names: Vec<(&str, Vec<&str>)> = (own.names.iter())
+        .map(|name| {
+            (
+                name.alias.as_str(),
+                name.texts().map(|(_, text)| text).collect(),
+            )
+        })
         .collect();
-    let named = |alias: &str, wording: &str| (alias.to_owned(), vec![Some(wording.to_owned())]);
+    let named = |alias: &'static str, wording: &'static str| (alias, vec![wording]);
     assert_eq!(
         names,
         [

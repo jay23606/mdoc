@@ -41,8 +41,7 @@ pub(crate) struct ReplyBox {
     /// saved: none once that reply was deleted, so the text is not saved
     /// again until it changes.
     saved: Option<(Option<String>, u64)>,
-    /// The AI Reply as the Vault holds it, its tokens as read when saved
-    /// and translated by any move since.
+    /// The AI Reply as the Vault holds it, its tokens as read when saved.
     stored: Option<Stored>,
     /// Bumped whenever `stored` or `origin` changes.
     stored_at: u64,
@@ -137,8 +136,7 @@ impl ReplyBox {
         }
     }
 
-    /// The saved reply as the Vault holds it now, a move having translated
-    /// its tokens, with its owner's table read at that moment (`None`: the
+    /// The saved reply as the Vault holds it now, with its owner's table read at that moment (`None`: the
     /// door's) and whether an edit keeps it: kept only while it is the one
     /// this box saved.
     pub(crate) fn reread(&mut self, reply: Reply, names: Option<Vec<NameView>>, kept: bool) {
@@ -171,6 +169,19 @@ impl ReplyBox {
             *saved = None;
             self.set_stored(None);
         }
+    }
+
+    /// Whether its text is as reply `id` saved it, and was read by a table
+    /// that is not its document's: `id` gone, nothing here reads it right.
+    pub(crate) fn read_elsewhere(&self, id: &str) -> bool {
+        self.saved_id().as_deref() == Some(id)
+            && self.unsaved().is_none()
+            && self.stored.as_ref().is_none_or(|stored| !stored.kept)
+    }
+
+    /// Whether it holds the text of a reply deleted since.
+    pub(crate) fn deleted(&self) -> bool {
+        self.exists() && matches!(self.saved, Some((None, _)))
     }
 
     /// Its reply deleted, the text unsaved again: only an explicit save
@@ -301,7 +312,9 @@ mod tests {
             custom: false,
             earlier: Vec::new(),
             category: Category::Person,
-            wordings: vec![(1, "Anna Petrova".into())],
+            wordings: vec![("1".into(), "Anna Petrova".into())],
+            held: Vec::new(),
+            corrected: Vec::new(),
             forgotten: false,
             merged_into: None,
         }]
@@ -320,6 +333,8 @@ mod tests {
             earlier: Vec::new(),
             category: Category::Person,
             wordings: Vec::new(),
+            held: Vec::new(),
+            corrected: Vec::new(),
             forgotten: true,
             merged_into: None,
         });
@@ -337,7 +352,7 @@ mod tests {
     fn a_reply_read_with_a_table_its_door_lags_restores_from_that_table() {
         let mut boris = anna();
         boris[0].id = "b".into();
-        boris[0].wordings = vec![(1, "Boris Ivanov".into())];
+        boris[0].wordings = vec![("1".into(), "Boris Ivanov".into())];
         let mut reply = ReplyBox::default();
         reply.edited("PERSON_1 wrote.", false);
         let stored = Reply {
@@ -371,7 +386,7 @@ mod tests {
         there.push(NameView {
             id: "b".into(),
             alias: "PERSON_1".into(),
-            wordings: vec![(1, "Boris Ivanov".into())],
+            wordings: vec![("1".into(), "Boris Ivanov".into())],
             ..anna().remove(0)
         });
         let mut reply = ReplyBox::default();

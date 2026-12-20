@@ -24,15 +24,14 @@ use mdoc_history::{EditorTransaction, HistoryChange, SourceEdit};
 use mdoc_pii::{
     Category, Detection, IdentitySnapshot, Review,
     merge_hints::MergeHint,
-    names::{NameId, NameView, Translation},
+    names::{NameId, NameRef},
     saved::SavedReview,
     tracking::ReplacementPlan,
 };
-use mdoc_vault::names::{Incoming, IncomingName};
+use mdoc_vault::names::Incoming;
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
-    sync::Arc,
 };
 pub use typing::Typed;
 
@@ -134,7 +133,7 @@ impl ReviewText {
         document
     }
 
-    /// The review as the document keeps it: format 3, by name in its
+    /// The review as the document keeps it: by name in its
     /// door's table.
     pub(crate) fn saved_review(&self) -> Result<SavedReview, CoreError> {
         (self.review.save_names(&self.text)).map_err(|_| {
@@ -153,7 +152,7 @@ impl ReviewText {
     pub(crate) fn adopt(
         &mut self,
         door: ReviewDoor,
-        admit: impl FnOnce(&Incoming) -> Result<Translation, CoreError>,
+        admit: impl FnOnce(&Incoming) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
         let ReviewDoor::StandIn(local) = &self.door else {
             self.set_door(door);
@@ -167,7 +166,8 @@ impl ReviewText {
         // What the review refers to comes, with the names on its links: a
         // mark Undo took back left its name in the stand-in only.
         let mut used = referred(&saved);
-        let all = mdoc_pii::names::Names::names(local.as_ref());
+        let table = local.table();
+        let all = &table.names;
         loop {
             let linked: Vec<String> = (all.iter())
                 .filter(|name| used.contains(&name.id))
@@ -179,14 +179,12 @@ impl ReviewText {
             }
             used.extend(linked);
         }
-        let names: Vec<_> = all
-            .into_iter()
-            .filter(|name| used.contains(&name.id))
-            .collect();
-        // Nothing to translate: the review goes on over the table as it
+        let comes = |id: &str| used.iter().any(|name| name == id);
+        let incoming = Incoming::bring(&table, &comes, &|_, _| true, &|_| false);
+        // No name to bring: the review goes on over the table as it
         // is, the scan and discovery it owes with it, and its Undo unless
         // a name it made is lacking.
-        if names.is_empty() {
+        if incoming.names.is_empty() {
             self.set_door(door);
             self.start_over_if_a_name_is_lacking();
             if held {
@@ -194,37 +192,15 @@ impl ReviewText {
             }
             return Ok(());
         }
-        let incoming = Incoming {
-            names: (names.into_iter())
-                .map(|name| IncomingName {
-                    slots: (name.wordings.iter())
-                        .map(|(number, _)| number + 1)
-                        .max()
-                        .unwrap_or(0),
-                    wordings: (name.wordings.into_iter())
-                        .map(|(number, wording)| (number, wording.to_string()))
-                        .collect(),
-                    id: name.id,
-                    alias: name.alias,
-                    custom: name.custom,
-                    category: name.category,
-                    forgotten: name.forgotten,
-                    merged_into: name.merged_into,
-                })
-                .collect(),
-        };
-        let by = admit(&incoming)?;
+        admit(&incoming)?;
         self.set_door(door);
-        // Every name kept its id and wording numbers and shows as it did
-        // (an Unfiled first save): the review goes on over the table as it
-        // is, the discovery it owes with it, and its Undo unless a name it
-        // made is lacking.
-        let same = (by.names.iter()).all(|(was, is)| was == is)
-            && (by.wordings.iter()).all(|(was, is)| was == is);
-        if !(same && self.review.render(&self.text).is_empty()) {
+        // Its names show as they did (an Unfiled first save): the review
+        // goes on over the table as it is, the discovery it owes with it,
+        // and its Undo unless a name it made is lacking.
+        if !self.review.render(&self.text).is_empty() {
             // Rebuilt: a scan of edited text it owed is owed still.
             let owed = self.review.edits_unscanned();
-            self.reopen_as_now(saved, &by)?;
+            self.reopen_now(saved)?;
             if owed {
                 self.review.owe_whole_text();
             }
@@ -239,54 +215,19 @@ impl ReviewText {
         Ok(())
     }
 
-    /// `saved` over its door as it is now: each replaced occurrence takes
-    /// the alias its name shows as now (Decision 54), every reference kept.
+    /// `saved` in place of the review here, over its door as it is now:
+    /// each replaced occurrence takes the alias its name shows as now
+    /// (Decision 54), the text with it, every reference kept, and Undo
+    /// starts afresh.
     pub(crate) fn reopen_now(&mut self, saved: SavedReview) -> Result<(), CoreError> {
-        let same = Translation {
-            names: (referred(&saved).into_iter())
-                .map(|id| (id.clone(), id))
-                .collect(),
-            wordings: Default::default(),
-        };
-        self.reopen_as_now(saved, &same)
-    }
-
-    /// `saved`, its references mapped by `by`, in place of the review
-    /// here, over its door: each replaced occurrence takes the alias its
-    /// name shows as now, the text with it, and Undo starts afresh.
-    pub(crate) fn reopen_as_now(
-        &mut self,
-        saved: SavedReview,
-        by: &Translation,
-    ) -> Result<(), CoreError> {
-        // It opens over the text as stored, or not at all: the
-        // translation edits each replaced occurrence to an alias, which
-        // would make a range over more than one pass (Codex on #1693,
+        // It opens over the text as stored, or not at all: a range over more
+        // than an alias would pass once edited to one (Codex on #1693,
         // finding 2; on #1731, P2 5; on #1739).
         (saved.check_stored(&self.text)).map_err(|error| CoreError::review(error.to_string()))?;
         let door = self.door.clone();
         let names = door.names();
         let alias = |id: &str| names.shown(id).map(|name| name.alias);
-        // A reopen or an admission is no move: what it leaves off stays
-        // left off, under the names `by` gives (#1527 Decision 55).
-        let left_off: Vec<mdoc_pii::names::NameRef> = (saved.left_off.iter())
-            .filter_map(|at| {
-                (by.wordings.get(at).cloned()).or_else(|| {
-                    (by.names.get(&at.name)).map(|name| mdoc_pii::names::NameRef {
-                        name: name.clone(),
-                        wording: at.wording,
-                    })
-                })
-            })
-            .collect();
-        let (mut saved, text) = saved.translated(&self.text, by, &alias);
-        saved.left_off = left_off;
-        // A hint dismissed here stays dismissed under the names `by` gives
-        // (Codex on #1704, finding 2).
-        let to = |id: NameId| by.names.get(&id).cloned().unwrap_or(id);
-        self.dismissed = (std::mem::take(&mut self.dismissed).into_iter())
-            .map(|(a, b)| (to(a), to(b)))
-            .collect();
+        let (saved, text) = saved.rendered(&self.text, &NameRef::clone, &alias);
         if text != self.text {
             let dismissed = std::mem::take(&mut self.dismissed);
             *self = Self::new(text);
@@ -335,10 +276,8 @@ impl ReviewText {
     /// reaches later is brought in line too. False when its door has not
     /// changed since it last followed.
     pub(crate) fn follow(&mut self) -> Result<bool, CoreError> {
-        let door = self.door.names();
-        door.reload()
-            .map_err(|error| CoreError::review(error.to_string()))?;
-        let revision = door.revision();
+        self.read_names()?;
+        let revision = self.door.names().revision();
         if revision == self.followed {
             return Ok(false);
         }
@@ -351,6 +290,14 @@ impl ReviewText {
         Ok(true)
     }
 
+    /// Its door's table read as stored; the review follows it in
+    /// [`Self::follow`].
+    pub(crate) fn read_names(&self) -> Result<(), CoreError> {
+        (self.door.names().reload())
+            .map(drop)
+            .map_err(|error| CoreError::review(error.to_string()))
+    }
+
     /// This state's text in line with the table it last followed, if it
     /// was written before.
     pub(super) fn render_followed(&mut self) {
@@ -360,54 +307,11 @@ impl ReviewText {
         }
     }
 
-    /// Its Keeps of wordings another name of its door holds, proposed
-    /// again (#1527 Decision 17): a Keep made where it was, before a move,
-    /// is asked again where it went. The name a Keep's own proposal gave
-    /// holds its wording too and asks nothing. No step.
-    pub(crate) fn reask_kept(&mut self) {
-        let own: HashSet<String> = (self.review.kept_mentions().into_iter())
-            .filter_map(|(_, _, identity)| identity)
-            .filter_map(|id| self.review.identity(id).map(|i| i.key.clone()))
-            .collect();
-        let mut holders: Vec<NameView> = (self.review.names().names().into_iter())
-            .filter(|name| !own.contains(&name.id))
-            .collect();
-        // Names linked into one group are one holder (Decision 46). A
-        // wording one group holds is asked under one of its names: the
-        // one it shows as when that holds it, else the first that does.
-        let group: Vec<String> = {
-            let door = self.review.names();
-            (holders.iter())
-                .map(|name| {
-                    door.shown(&name.id)
-                        .map_or_else(|| name.id.clone(), |s| s.id)
-                })
-                .collect()
-        };
-        let mut held: HashMap<Arc<str>, Vec<usize>> = HashMap::new();
-        for (at, name) in holders.iter().enumerate() {
-            let unique: HashSet<&Arc<str>> = name.wordings.iter().map(|(_, w)| w).collect();
-            for wording in unique {
-                held.entry(wording.clone()).or_default().push(at);
-            }
-        }
-        // A wording several groups hold is not asked again: it stays kept
-        // until the user acts, and no name is made for it here. This
-        // narrows Decision 46, whose proposal under no name pii cannot hold
-        // (hub on #1693, Codex finding 5).
-        let carrier: HashMap<Arc<str>, usize> = (held.into_iter())
-            .filter_map(|(wording, at)| {
-                let groups: HashSet<&str> = at.iter().map(|&i| group[i].as_str()).collect();
-                let shown = at.iter().find(|&&i| holders[i].id == group[i]);
-                (groups.len() == 1).then(|| (wording, *shown.unwrap_or(&at[0])))
-            })
-            .collect();
-        for (at, name) in holders.iter_mut().enumerate() {
-            name.wordings
-                .retain(|(_, wording)| carrier.get(wording) == Some(&at));
-        }
-        holders.retain(|name| !name.wordings.is_empty());
-        if self.review.repropose_kept(&holders, self.history) > 0 {
+    /// The wordings Fix the words set aside, proposed again at an open.
+    /// No step.
+    pub(crate) fn propose_set_aside(&mut self) {
+        if self.review.propose_set_aside() {
+            self.refresh();
             self.sync_ids();
         }
     }
@@ -850,6 +754,7 @@ impl ReviewText {
     }
 
     fn replace_now(&mut self, range: Range<usize>, scope: Scope) -> Result<(), CoreError> {
+        self.name_finds()?;
         let at = self.mention(&range)?;
         let mut identity = match at {
             At::Proposed { identity, .. } | At::Kept { identity } => identity,
@@ -912,7 +817,16 @@ impl ReviewText {
         })
     }
 
+    /// Its proposals under the names as last read, before they are
+    /// replaced.
+    fn name_finds(&mut self) -> Result<(), CoreError> {
+        self.refresh();
+        (self.review.bring_up()).map_err(CoreError::review)?;
+        Ok(())
+    }
+
     fn replace_all_now(&mut self) -> Result<(), CoreError> {
+        self.name_finds()?;
         let mut plans = self
             .review
             .alias_corrections(&self.text)
@@ -1074,11 +988,7 @@ impl ReviewText {
 /// left-off references'.
 fn referred(saved: &SavedReview) -> HashSet<String> {
     (saved.wordings.iter())
-        .flat_map(|w| {
-            (w.name.iter().chain(&w.seed))
-                .map(|r| r.name.clone())
-                .chain(w.own.clone())
-        })
+        .flat_map(|w| (w.name.iter()).map(|r| r.name.clone()).chain(w.own.clone()))
         .chain(saved.applied.iter().map(|a| a.name.name.clone()))
         .chain(saved.assignments.iter().map(|a| a.name.clone()))
         .chain(saved.exclusions.iter().filter_map(|e| e.name.clone()))

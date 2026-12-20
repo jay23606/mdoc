@@ -43,8 +43,9 @@ pub enum ReviewAction {
     /// Fix the words: the mention takes `words`, a range of its
     /// draft (`DocumentSession::fix_words_draft`, where a replaced mention
     /// shows its original); the new wording replaces the old one
-    /// everywhere it fits, keeping the identity and its alias, or joins the
-    /// identity whose wording it is already. One undo step.
+    /// everywhere it fits, each mention keeping its own name; one whose name
+    /// only mdoc told apart goes where a new find of the new wording goes.
+    /// One undo step.
     FixWords {
         mention: u64,
         words: TextRange,
@@ -292,6 +293,19 @@ impl Document {
 
     fn apply(&mut self, action: ReviewAction) -> Result<(), ReviewError> {
         use ReviewAction as A;
+        // As the names are stored now: another handle may have forgotten,
+        // merged or renamed one since this document last read them. Its text
+        // follows later: the action's places are in the text as shown.
+        self.review.read_names()?;
+        // What is still to decide is as the table has it before an action on
+        // it; Undo and Redo reach a state already there.
+        let review = &mut self.review.review;
+        match action {
+            A::Undo | A::Redo => Ok(false),
+            A::FixWords { .. } => review.bring_up_to_fix(),
+            _ => review.bring_up(),
+        }
+        .map_err(CoreError::review)?;
         match action {
             A::Replace { mention, scope } => {
                 let range = self.mention(mention)?;
@@ -627,7 +641,7 @@ mod tests {
         assert_eq!(step.label, "Fix the words · Ann Lee");
         assert_eq!(step.range, Some(TextRange { start: 3, end: 11 }));
         assert_eq!(fixed.identities.len(), 1);
-        // The narrowing erased the old wording from the name (#1717):
+        // The narrowing corrected the name's old wording (#1717):
         // restore puts back the new words, and the row lists them alone.
         assert_eq!(fixed.identities[0].originals, ["Ann Lee"]);
         let restore = |reply: &str| session.restore_reply(reply.into()).unwrap().text;

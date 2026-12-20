@@ -8,7 +8,7 @@ use common::{Folder, Person, new_document, new_project, person, seed};
 use mdoc_pii::Review;
 use mdoc_pii::names::{NameRef, Names};
 use mdoc_pii::saved::{SavedApplied, SavedReview};
-use mdoc_vault::{Owner, ProjectDocuments, Vault, VaultError};
+use mdoc_vault::{NewReply, Owner, ProjectDocuments, ReplyOwner, Vault, VaultError};
 use std::ops::Range;
 
 /// A Ready Document of `project` holding `text`, each of `applied`
@@ -26,9 +26,10 @@ fn ready(vault: &Vault, project: &str, text: &str, applied: &[(Range<usize>, &st
             range: range.clone(),
             name: NameRef {
                 name: name.to_string(),
-                wording: (table.name(name).unwrap().wordings.iter())
-                    .position(Option::is_some)
-                    .unwrap() as _,
+                wording: (table.name(name).unwrap().texts())
+                    .next()
+                    .map(|(id, _)| id.clone())
+                    .unwrap(),
             },
         })
         .collect::<Vec<_>>();
@@ -79,12 +80,21 @@ fn handed(vault: &Vault, id: &str, alias: &str) -> Option<String> {
     first
 }
 
+/// Name `id` of `owner`'s table by its first wording.
+fn first(vault: &Vault, owner: &Owner, id: &str) -> NameRef {
+    let name = vault.names(owner).unwrap().name(id).unwrap();
+    NameRef {
+        name: name.id,
+        wording: name.wordings[0].0.clone(),
+    }
+}
+
 /// The wording `id` restores to in `owner`'s table; `None`: nothing.
 fn restores(vault: &Vault, owner: &Owner, id: &str) -> Option<String> {
     let table = vault.names(owner).unwrap().table();
     let primary = table.primary(id)?;
     let name = table.name(&primary.name)?;
-    name.wordings[primary.wording as usize].clone()
+    name.text(&primary.wording).map(str::to_string)
 }
 
 /// #1774 Q1: after a move into a Project where Bob Hart is `PERSON_1`, and
@@ -98,7 +108,11 @@ fn a_handed_out_alias_keeps_its_name_across_a_move_and_a_restart() {
     let sent = vault.hand_out(&letter).unwrap();
     assert!(sent.ends_with("PERSON_1 signed."));
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     drop(vault);
 
     let vault = folder.open();
@@ -134,7 +148,11 @@ fn a_name_only_a_handoff_uses_comes_with_a_move() {
         })
         .unwrap();
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let anna = handed(&vault, &letter, "PERSON_1").expect("Anna came with the handoff");
     assert_eq!(
@@ -152,7 +170,11 @@ fn forget_stops_a_handed_out_alias_restoring_at_once() {
     let (letter, _, _) = letter(&vault);
     vault.hand_out(&letter).unwrap();
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let there = Owner::Project(to);
     let anna = handed(&vault, &letter, "PERSON_1").unwrap();
 
@@ -162,8 +184,8 @@ fn forget_stops_a_handed_out_alias_restoring_at_once() {
 }
 
 /// Forgotten before a move, a name only a handoff uses does not come: no
-/// id, no wording of it reaches the destination, and its alias names no
-/// one there.
+/// id, no wording of it reaches the destination, and a reply with its
+/// alias restores no one there.
 #[test]
 fn a_name_forgotten_before_a_move_does_not_come_for_a_handoff() {
     let folder = Folder::new();
@@ -179,16 +201,24 @@ fn a_name_forgotten_before_a_move_does_not_come_for_a_handoff() {
     let source = Owner::Project(from);
     vault.names(&source).unwrap().forget(&anna).unwrap();
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
-    assert_eq!(handed(&vault, &letter, "PERSON_1"), None);
     let table = vault.names(&Owner::Project(to)).unwrap().table();
-    let wordings = (table.names.iter()).flat_map(|name| name.wordings.iter().flatten());
-    assert!(
-        wordings
-            .into_iter()
-            .all(|wording| wording != "Anna Petrova")
-    );
+    assert!(table.name(&anna).is_none(), "she does not go");
+    let late = vault
+        .save_reply(NewReply {
+            owner: ReplyOwner::Document(letter),
+            title: "Late".into(),
+            source_app: None,
+            markdown: "PERSON_1 agrees.".into(),
+        })
+        .unwrap();
+    let late = vault.restore_reply(&late.id).unwrap().text;
+    assert_eq!(late, "PERSON_1 agrees.", "nor is she Bob there");
 }
 
 /// Deleting the Document deletes what it handed out: no file of it stays.
@@ -245,7 +275,11 @@ fn a_replaced_occurrence_records_its_own_name_whatever_surrounds_it() {
     );
 
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let there = Owner::Project(to);
     let moved = handed(&vault, &letter, "PERSON_1").unwrap();
     assert_eq!(
@@ -253,12 +287,7 @@ fn a_replaced_occurrence_records_its_own_name_whatever_surrounds_it() {
         Some("Anna Petrova")
     );
     let table = vault.names(&there).unwrap().table();
-    let wordings = (table.names.iter()).flat_map(|name| name.wordings.iter().flatten());
-    assert!(
-        wordings
-            .into_iter()
-            .all(|wording| wording != "Boris Ivanov")
-    );
+    assert!((table.names.iter()).all(|name| name.holding("Boris Ivanov").is_none()));
 }
 
 /// Codex on #1796, P3: `PERSON_1` handed out for Anna before a move and for
@@ -282,7 +311,11 @@ fn two_handoffs_of_one_alias_keep_their_own_names_and_projects() {
     let letter = ready(&vault, &from, text, &[(0..8, &anna), (13..21, &bob)]);
     vault.hand_out(&letter).unwrap();
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     set_ready(&vault, &letter, None);
     let sent = vault.hand_out(&letter).unwrap();
     drop(vault);
@@ -332,7 +365,11 @@ fn an_unrecorded_alias_a_move_gave_another_name_restores_no_one() {
     let vault = folder.open();
     let (letter, _, _) = letter(&vault);
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     drop(vault);
 
     let vault = folder.open();
@@ -349,8 +386,12 @@ fn an_unrecorded_alias_restores_again_once_its_move_is_undone() {
     let vault = folder.open();
     let (letter, _, _) = letter(&vault);
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    let moved = vault.move_document(&letter, Some(&to)).unwrap();
-    vault.undo_move(&moved.undo).unwrap();
+    let moved = vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
+    vault.undo_move(&moved.undo, &[]).unwrap().done().unwrap();
 
     assert_eq!(reply_restores(&vault, &letter), "Anna Petrova agreed.");
 }
@@ -365,7 +406,11 @@ fn a_recorded_copy_still_restores_after_a_colliding_move() {
     let (letter, _, _) = letter(&vault);
     vault.hand_out(&letter).unwrap();
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     assert_eq!(reply_restores(&vault, &letter), "Anna Petrova agreed.");
 }
@@ -378,7 +423,11 @@ fn a_loose_spelling_of_a_collided_alias_restores_no_one() {
     let vault = folder.open();
     let (letter, _, _) = letter(&vault);
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let from = mdoc_vault::SharedFrom::Document(letter.clone());
     for text in ["PERSON-1 agreed.", "person 1 agreed."] {
@@ -403,7 +452,11 @@ fn a_forgotten_names_collided_alias_restores_no_one() {
         .forget(&anna)
         .unwrap();
     let to = new_project(&vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let restored = reply_restores(&vault, &letter);
     assert!(!restored.contains("Bob Hart"), "{restored}");
@@ -439,14 +492,15 @@ fn an_undone_move_leaves_a_review_that_opens() {
         .create_document(new_document(None, "Letter", text))
         .unwrap()
         .id;
-    let moved = vault.move_document(&letter, Some(&to)).unwrap();
+    let moved = vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     // The Project's names propose Bob, undetected, still pending.
     let proposed = SavedWording {
         id: 1,
-        name: Some(NameRef {
-            name: bob.clone(),
-            wording: 0,
-        }),
+        name: Some(first(&vault, &Owner::Project(to.clone()), &bob)),
         category: Some(mdoc_pii::Category::Person),
         mentions: std::iter::once(0..8).collect(),
         source: None,
@@ -459,8 +513,6 @@ fn an_undone_move_leaves_a_review_that_opens() {
         cues: None,
         managed: false,
         own: None,
-        seed: None,
-        automatic: false,
         every_mention: false,
         surname: false,
     };
@@ -475,9 +527,13 @@ fn an_undone_move_leaves_a_review_that_opens() {
         ..Default::default()
     };
     (vault.update_document(&letter, |d| d.review = Some(review))).unwrap();
-    vault.undo_move(&moved.undo).unwrap();
+    vault.undo_move(&moved.undo, &[]).unwrap().done().unwrap();
 
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 }
 
 /// #1820, seed 1001001: a scanned letter whose finds the Project's names
@@ -506,7 +562,7 @@ fn an_undone_move_scans_again_for_a_find_narrowed_since() {
     let folder = Folder::new();
     let vault = folder.open();
     let (_, stored) = undone_pending_find(&vault, |names, bob| {
-        names.erase_wording(bob, "Bob Hart").unwrap();
+        names.correct_wording(bob, "Bob Hart", "Bob").unwrap();
     });
     assert!(!stored.scanned);
 }
@@ -525,13 +581,14 @@ fn undone_pending_find(
         .create_document(new_document(None, "Letter", "Bob Hart signed."))
         .unwrap()
         .id;
-    let moved = vault.move_document(&letter, Some(&to)).unwrap();
+    let moved = vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let proposed = SavedWording {
         id: 1,
-        name: Some(NameRef {
-            name: bob.clone(),
-            wording: 0,
-        }),
+        name: Some(first(vault, &Owner::Project(to.clone()), &bob)),
         category: Some(mdoc_pii::Category::Person),
         mentions: std::iter::once(0..8).collect(),
         source: None,
@@ -544,8 +601,6 @@ fn undone_pending_find(
         cues: None,
         managed: false,
         own: None,
-        seed: None,
-        automatic: false,
         every_mention: false,
         surname: false,
     };
@@ -565,7 +620,7 @@ fn undone_pending_find(
     }))
     .unwrap();
     between(&vault.names(&Owner::Project(to)).unwrap(), &bob);
-    vault.undo_move(&moved.undo).unwrap();
+    vault.undo_move(&moved.undo, &[]).unwrap().done().unwrap();
     let stored = vault.document(&letter).unwrap();
     (letter, stored)
 }
@@ -598,7 +653,11 @@ fn a_stored_binding_stands_before_a_longer_handed_out_alias() {
     let reply = vault
         .save_shared_reply(&from, "Reply".into(), None, "PERSON_1-staff met.".into())
         .unwrap();
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let edited = vault
         .update_shared_reply(
@@ -624,7 +683,11 @@ fn another_members_copy_does_not_silence_a_move_entry() {
     let bob = holder(&vault, &Owner::Project(to.clone()), "PERSON_1");
     let memo = ready(&vault, &to, "PERSON_1 wrote.", &[(0..8, &bob)]);
     vault.hand_out(&memo).unwrap();
-    vault.move_document(&letter, Some(&to)).unwrap();
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let restored = reply_restores(&vault, &letter);
     assert!(!restored.contains("Bob Hart"), "{restored}");
@@ -636,8 +699,14 @@ fn another_members_copy_does_not_silence_a_move_entry() {
 fn recopied_after_a_colliding_move(vault: &Vault) -> (String, String) {
     let (letter, _, _) = letter(vault);
     let to = new_project(vault, "Hart", &[person("PERSON_1", &["Bob Hart"])]).id;
-    vault.move_document(&letter, Some(&to)).unwrap();
-    let bob = holder(vault, &Owner::Project(to), "PERSON_1");
+    vault
+        .move_document(&letter, Some(&to), &[])
+        .unwrap()
+        .done()
+        .unwrap();
+    let owner = Owner::Project(to);
+    let bob = holder(vault, &owner, "PERSON_1");
+    let named = first(vault, &owner, &bob);
     let markdown = vault.document(&letter).unwrap().markdown;
     let witnessed = markdown.trim_end().to_string() + " PERSON_1 witnessed.";
     let at = witnessed.len() - "PERSON_1 witnessed.".len();
@@ -648,10 +717,7 @@ fn recopied_after_a_colliding_move(vault: &Vault) -> (String, String) {
             review.applied.push(SavedApplied {
                 id: review.next_id,
                 range: at..at + 8,
-                name: NameRef {
-                    name: bob.clone(),
-                    wording: 0,
-                },
+                name: named.clone(),
             });
             review.next_id += 1;
         })
@@ -866,7 +932,11 @@ fn a_custom_alias_whose_copies_disagree_with_its_spelling_names_no_one() {
     let boris = holder(&vault, &Owner::Project(hart.clone()), "PERSON-1");
     let note = ready(&vault, &hart, "PERSON-1 wrote.", &[(0..8, &boris)]);
     vault.hand_out(&note).unwrap();
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let reply = berg_reply(&vault, &project, "PERSON-1 agreed.");
     assert_eq!(
@@ -918,10 +988,7 @@ fn unfiled_copied(vault: &Vault) -> String {
     let applied = SavedApplied {
         id: 1,
         range: 0..8,
-        name: NameRef {
-            name: holder(vault, &own, "PERSON_1"),
-            wording: 0,
-        },
+        name: first(vault, &own, &holder(vault, &own, "PERSON_1")),
     };
     let review = SavedReview {
         next_id: 2,
@@ -948,7 +1015,11 @@ fn a_members_copy_from_outside_the_project_speaks_only_for_its_own_replies() {
     let vault = folder.open();
     let (letter, project, _) = letter(&vault);
     let note = unfiled_copied(&vault);
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     use mdoc_vault::SharedFrom::{Document, Project};
     let reply = "PERSON_1 replied.";
@@ -988,10 +1059,7 @@ fn a_copy_from_outside_whose_alias_spells_the_projects_names_no_one() {
     let applied = SavedApplied {
         id: 1,
         range: 0..8,
-        name: NameRef {
-            name: nina.clone(),
-            wording: 0,
-        },
+        name: first(&vault, &own, &nina),
     };
     let review = SavedReview {
         next_id: 2,
@@ -1001,7 +1069,11 @@ fn a_copy_from_outside_whose_alias_spells_the_projects_names_no_one() {
     set_ready(&vault, &note, Some(review));
     vault.hand_out(&note).unwrap();
     (vault.names(&own).unwrap().rename(&nina, "WITNESS")).unwrap();
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let reply = "PERSON-1 replied.";
     let from = mdoc_vault::SharedFrom::Document(letter);
@@ -1019,7 +1091,11 @@ fn an_earlier_alias_a_move_dropped_names_no_one_its_new_holder() {
     let (letter, project, anna) = letter(&vault);
     let owner = Owner::Project(project.clone());
     (vault.names(&owner).unwrap().rename(&anna, "CLIENT")).unwrap();
-    vault.move_document(&letter, None).unwrap();
+    vault
+        .move_document(&letter, None, &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let own = Owner::Document(letter.clone());
     common::seed(&vault, &own, &[person("PERSON_1", &["Nina Bell"])]);
 
@@ -1040,8 +1116,12 @@ fn an_alias_its_group_showed_that_an_undo_drops_names_no_one_its_new_holder() {
     };
     let project = new_project(&vault, "Bell", &[nina]).id;
     let note = unfiled_copied(&vault);
-    let moved = vault.move_document(&note, Some(&project)).unwrap();
-    vault.undo_move(&moved.undo).unwrap();
+    let moved = vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
+    vault.undo_move(&moved.undo, &[]).unwrap().done().unwrap();
     let carl = Person {
         custom: true,
         ..person("WITNESS", &["Carl Dunn"])
@@ -1073,10 +1153,7 @@ fn an_alias_a_name_still_shows_through_its_group_reads_as_its_holder() {
     let applied = SavedApplied {
         id: 1,
         range: 0..8,
-        name: NameRef {
-            name: holder(&vault, &own, "PERSON_1"),
-            wording: 0,
-        },
+        name: first(&vault, &own, &holder(&vault, &own, "PERSON_1")),
     };
     let review = SavedReview {
         next_id: 2,
@@ -1084,13 +1161,17 @@ fn an_alias_a_name_still_shows_through_its_group_reads_as_its_holder() {
         ..Default::default()
     };
     set_ready(&vault, &note, Some(review));
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let from = mdoc_vault::SharedFrom::Document(note);
     let reply = vault.save_shared_reply(&from, "Reply".into(), None, "PERSON_1 replied.".into());
     let reply = reply.unwrap().id;
     let names = vault.names(&owner).unwrap();
     let joined = (names.table().names.iter())
-        .find(|name| name.id != bell && !name.forgotten())
+        .find(|name| name.id != bell && !name.forgotten)
         .map(|name| name.id.clone())
         .unwrap();
     names.unmerge(&joined).unwrap();
@@ -1116,7 +1197,11 @@ fn an_edit_reads_a_kept_alias_another_now_holds_as_no_one() {
     let from = mdoc_vault::SharedFrom::Document(note.clone());
     let saved = vault.save_shared_reply(&from, "Reply".into(), None, "PERSON_1 wrote back.".into());
     let saved = saved.unwrap().id;
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let edit = "PERSON_1 says hi.";
     let edited = vault.update_shared_reply(&saved, &from, "Reply".into(), edit.into());
@@ -1144,7 +1229,11 @@ fn an_edit_reads_an_alias_who_is_named_that_a_move_found_held_as_no_one() {
     let saved = vault.save_shared_reply(&from, "Reply".into(), None, "PERSON_9 agreed.".into());
     let saved = saved.unwrap().id;
     vault.assign_reply_alias(&saved, "PERSON_9", &nina).unwrap();
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let edit = "PERSON_9 says hi.";
     let edited = vault.update_shared_reply(&saved, &from, "Reply".into(), edit.into());
@@ -1170,10 +1259,7 @@ fn a_token_an_edit_read_as_no_one_stays_so_in_the_next() {
     let applied = |id: u64, range: std::ops::Range<usize>, name: &str| SavedApplied {
         id,
         range,
-        name: NameRef {
-            name: name.to_string(),
-            wording: 0,
-        },
+        name: first(&vault, &own, name),
     };
     let review = SavedReview {
         next_id: 2,
@@ -1224,10 +1310,7 @@ fn an_edit_reads_a_kept_custom_spelling_the_move_gave_away_as_no_one() {
     let applied = SavedApplied {
         id: 1,
         range: 0..8,
-        name: NameRef {
-            name: nina.clone(),
-            wording: 0,
-        },
+        name: first(&vault, &own, &nina),
     };
     let review = SavedReview {
         next_id: 2,
@@ -1240,7 +1323,11 @@ fn an_edit_reads_a_kept_custom_spelling_the_move_gave_away_as_no_one() {
     let saved = vault.save_shared_reply(&from, "Reply".into(), None, "PERSON-1 agreed.".into());
     let saved = saved.unwrap().id;
     (vault.names(&own).unwrap().rename(&nina, "WITNESS")).unwrap();
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let edit = "PERSON-1 agreed. Ask PERSON_1.";
     let edited = vault.update_shared_reply(&saved, &from, "Reply".into(), edit.into());
@@ -1275,7 +1362,11 @@ fn an_edit_keeps_a_kept_alias_inside_a_longer_one_held_there() {
         vault.restore_reply(&saved).unwrap().text,
         "Nina Bell-staff agreed."
     );
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     for edit in [
         "PERSON_1-staff agreed again.",
@@ -1312,7 +1403,11 @@ fn a_kept_spelling_that_binds_no_more_leaves_its_alias_kept() {
     let saved = vault.save_shared_reply(&from, "Reply".into(), None, reply.into());
     let saved = saved.unwrap().id;
     (vault.names(&own).unwrap().rename(&nina, "WITNESS")).unwrap();
-    vault.move_document(&note, Some(&project)).unwrap();
+    vault
+        .move_document(&note, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
 
     let edit = "PERSON_1 and PERSON-1 agreed again. Ask PERSON 1.";
     let edited = vault.update_shared_reply(&saved, &from, "Reply".into(), edit.into());
@@ -1335,7 +1430,7 @@ fn a_who_is_for_an_alias_a_move_gave_away_lasts_until_the_next_edit() {
     let project = vault.document(&letter).unwrap().project.unwrap();
     let names = vault.names(&Owner::Project(project)).unwrap();
     let anna = (names.table().names.iter())
-        .find(|name| name.id != bob && !name.forgotten())
+        .find(|name| name.id != bob && !name.forgotten)
         .map(|name| name.id.clone())
         .unwrap();
     let from = mdoc_vault::SharedFrom::Document(letter);
@@ -1390,7 +1485,11 @@ fn a_letter_after_its_projects_forget(vault: &Vault, merged_again: bool) -> (Str
         ],
     )
     .id;
-    vault.move_document(&letter, Some(&project)).unwrap();
+    vault
+        .move_document(&letter, Some(&project), &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let there = Owner::Project(project.clone());
     let annas = holder(vault, &there, "PERSON_1");
     let names = vault.names(&there).unwrap();
@@ -1435,7 +1534,11 @@ fn a_forgotten_groups_alias_restores_no_one_after_a_move_home() {
     let vault = folder.open();
     let (letter, _) = a_letter_after_its_projects_forget(&vault, false);
 
-    vault.move_document(&letter, None).unwrap();
+    vault
+        .move_document(&letter, None, &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let restored = reply_restores(&vault, &letter);
     assert!(!restored.contains("Bob Hart"), "{restored}");
 }
@@ -1448,7 +1551,11 @@ fn each_alias_a_forgotten_name_showed_on_its_links_restores_no_one_after_a_move_
     let vault = folder.open();
     let (letter, _) = a_letter_after_its_projects_forget(&vault, true);
 
-    vault.move_document(&letter, None).unwrap();
+    vault
+        .move_document(&letter, None, &[])
+        .unwrap()
+        .done()
+        .unwrap();
     let restored = reply_restores(&vault, &letter);
     assert!(!restored.contains("Bob Hart"), "{restored}");
 }
@@ -1463,9 +1570,10 @@ fn review_of(vault: &Vault, owner: &Owner, applied: &[(Range<usize>, &str)]) -> 
             range: range.clone(),
             name: NameRef {
                 name: name.to_string(),
-                wording: (table.name(name).unwrap().wordings.iter())
-                    .position(Option::is_some)
-                    .unwrap() as _,
+                wording: (table.name(name).unwrap().texts())
+                    .next()
+                    .map(|(id, _)| id.clone())
+                    .unwrap(),
             },
         })
         .collect::<Vec<_>>();
