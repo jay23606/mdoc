@@ -5,6 +5,7 @@
 use super::keychain_preview::preview;
 use super::text;
 use super::{OpenWithRecoveryKey, RECOVERY_FIELD};
+use crate::i18n::t;
 use crate::workspace::Workspace;
 use crate::{
     ui,
@@ -28,6 +29,8 @@ impl Workspace {
             return None;
         }
         self.take_explainer_focus(window, cx);
+        let height = window.viewport_size().height;
+        let top = if height < px(600.) { 16. } else { 64. };
         let theme = self.window.theme.get();
         let palette = theme.pdf_style();
         let line = |text: &'static str| {
@@ -44,7 +47,7 @@ impl Workspace {
         };
         Some(
             gpui::deferred(
-                ui::sheet_scrim("keychain-overlay", theme, 64.)
+                ui::sheet_scrim("keychain-overlay", theme, top)
                     .absolute()
                     .inset_0()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -55,11 +58,13 @@ impl Workspace {
                             "keychain-explainer",
                             theme,
                             gpui::Role::Dialog,
-                            text::EXPLAINER_TITLE,
+                            t(text::EXPLAINER_TITLE),
                             &self.keychain.explainer_group,
                             None,
                         )
                         .w(px(crate::ui::tokens::CARD_WIDTH))
+                        .max_w_full()
+                        .max_h((height - px(top + 16.)).max(px(0.)))
                         .p_5()
                         .flex()
                         .flex_col()
@@ -86,58 +91,75 @@ impl Workspace {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(ui::card_title(text::EXPLAINER_TITLE))
+                        // Keep both actions in view even when the explanation wraps.
                         .child(
                             div()
+                                .id("keychain-instructions")
+                                .min_h_0()
+                                .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
-                                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
-                                .child(line(text::EXPLAINER_ENCRYPTED))
-                                .child(line(text::EXPLAINER_PASSWORD))
-                                .child(line(text::EXPLAINER_ALWAYS_ALLOW)),
-                        )
-                        // Below the text and captioned, so the drawing
-                        // reads as what comes next, never as the system
-                        // dialog itself.
-                        .child(
-                            div()
-                                .id("keychain-preview-figure")
-                                .role(gpui::Role::Image)
-                                .aria_label(text::PREVIEW_LABEL)
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_2()
-                                .pt_2()
-                                .pb_4()
-                                .rounded(px(crate::ui::tokens::RADIUS_CONTROL))
-                                .bg(theme
-                                    .palette()
-                                    .over(theme.palette().floating, theme.palette().hover))
+                                .gap_3()
+                                .child(ui::card_title(t(text::EXPLAINER_TITLE)).flex_shrink_0())
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
                                         .text_size(crate::ui::tokens::text(
-                                            crate::ui::tokens::TEXT_SMALL,
+                                            crate::ui::tokens::TEXT_BODY,
                                         ))
-                                        .text_color(palette.header_muted)
-                                        .child(text::PREVIEW_CAPTION),
+                                        .child(line(t(text::EXPLAINER_ENCRYPTED)))
+                                        .child(line(t(text::EXPLAINER_PASSWORD)))
+                                        .child(line(t(text::EXPLAINER_ALWAYS_ALLOW))),
                                 )
-                                .child(preview(theme, cx)),
+                                // Below the text and captioned, so the drawing
+                                // reads as what comes next, never as the system
+                                // dialog itself.
+                                .child(
+                                    div()
+                                        .id("keychain-preview-figure")
+                                        .role(gpui::Role::Image)
+                                        .aria_label(t(text::PREVIEW_LABEL))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_2()
+                                        .pt_2()
+                                        .pb_4()
+                                        .rounded(px(crate::ui::tokens::RADIUS_CONTROL))
+                                        .bg(theme
+                                            .palette()
+                                            .over(theme.palette().floating, theme.palette().hover))
+                                        .child(
+                                            div()
+                                                .text_size(crate::ui::tokens::text(
+                                                    crate::ui::tokens::TEXT_SMALL,
+                                                ))
+                                                .text_color(palette.header_muted)
+                                                .child(t(text::PREVIEW_CAPTION)),
+                                        )
+                                        .child(preview(theme, cx)),
+                                ),
                         )
                         .child(
                             div()
                                 .flex()
+                                .flex_shrink_0()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap_2()
                                 .pt_1()
                                 .child(
                                     ui::action_control(
                                         "keychain-not-now",
-                                        crate::ui::text::NOT_NOW,
+                                        t(crate::ui::text::NOT_NOW),
                                         theme,
                                         true,
                                     )
+                                    .whitespace_nowrap()
                                     .when(cfg!(test), |v| {
                                         v.debug_selector(|| "keychain-not-now".into())
                                     })
@@ -148,10 +170,11 @@ impl Workspace {
                                 .child(
                                     ui::filled_button(
                                         "keychain-continue",
-                                        text::CONTINUE,
+                                        t(text::CONTINUE),
                                         theme,
                                         true,
                                     )
+                                    .whitespace_nowrap()
                                     .when(cfg!(test), |v| {
                                         v.debug_selector(|| "keychain-continue".into())
                                     })
@@ -175,6 +198,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (text, action) = self.vault_banner()?;
+        let text = crate::i18n::translation(&text)
+            .map(gpui::SharedString::from)
+            .unwrap_or(text);
         let theme = self.window.theme.get();
         Some(
             div()
@@ -186,7 +212,7 @@ impl Workspace {
                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                 .child(div().flex_1().min_w_0().child(text))
                 .children(action.map(|action| {
-                    ui::control("unlock-vault", action, theme, true)
+                    ui::control("unlock-vault", t(action), theme, true)
                         .when(cfg!(test), |v| v.debug_selector(|| "unlock-vault".into()))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.unlock_projects(window, cx)),
@@ -224,17 +250,17 @@ impl Workspace {
                         .text_color(p.secondary),
                 )
                 .child(if denied {
-                    text::NEEDS_KEYCHAIN
+                    t(text::NEEDS_KEYCHAIN)
                 } else {
-                    text::LOCKED
+                    t(text::LOCKED)
                 })
                 .child(
                     ui::primary_button(
                         "unlock-vault",
                         if denied {
-                            text::TRY_AGAIN
+                            t(text::TRY_AGAIN)
                         } else {
-                            text::UNLOCK
+                            t(text::UNLOCK)
                         },
                         theme,
                         true,
@@ -268,14 +294,15 @@ impl Workspace {
                 .px_2()
                 .py_1()
                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
-                .child(text::NUDGE)
+                .child(t(text::NUDGE))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .justify_end()
                         .gap_2()
                         .child(
-                            ui::control("recovery-nudge-later", text::NOT_NOW, theme, true)
+                            ui::control("recovery-nudge-later", t(text::NOT_NOW), theme, true)
                                 .when(cfg!(test), |v| {
                                     v.debug_selector(|| "recovery-nudge-later".into())
                                 })
@@ -286,7 +313,7 @@ impl Workspace {
                         .child(
                             ui::control(
                                 "recovery-nudge-show",
-                                text::SHOW_RECOVERY_KEY,
+                                t(text::SHOW_RECOVERY_KEY),
                                 theme,
                                 true,
                             )
@@ -327,18 +354,21 @@ impl Workspace {
                     .text_center()
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
-                    .child(text::RECOVERY_DETAIL),
+                    .child(t(text::RECOVERY_DETAIL)),
             )
             .child(
                 div()
                     .w_full()
                     .max_w(px(680.))
+                    .flex_wrap()
+                    .justify_center()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
                         div()
-                            .flex_1()
+                            .flex_grow(1.)
+                            .flex_basis(px(300.))
                             .min_w_0()
                             .px_2()
                             .py_1()
@@ -355,10 +385,12 @@ impl Workspace {
                     .child(
                         ui::filled_button(
                             "home-recovery-open",
-                            text::UNLOCK_VAULT,
+                            t(text::UNLOCK_VAULT),
                             theme,
                             !self.recovery.opening,
                         )
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .when(cfg!(test), |v| {
                             v.debug_selector(|| "home-recovery-open".into())
                         })
@@ -368,6 +400,11 @@ impl Workspace {
                     ),
             )
             .children(self.recovery.error.clone().map(|error| {
+                let error = if error == text::WRONG_RECOVERY_KEY {
+                    t(text::WRONG_RECOVERY_KEY).to_string()
+                } else {
+                    error
+                };
                 div()
                     .when(cfg!(test), |v| {
                         v.debug_selector(|| "home-recovery-error".into())

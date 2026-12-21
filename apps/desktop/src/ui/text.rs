@@ -44,7 +44,7 @@ pub(crate) const SHOW_RECOVERY_KEY: &str = "Show Recovery Key";
 
 /// A download card's progress.
 pub(crate) fn downloading(percent: impl std::fmt::Display) -> String {
-    format!("Downloading {percent}%")
+    crate::i18n::phrase("Downloading {percent}%", &[("percent", &percent)])
 }
 
 /// A download card's size: what has arrived of the whole, in megabytes.
@@ -57,6 +57,9 @@ pub(crate) fn megabytes_of(
 
 /// The header bell's label: how many notices wait.
 pub(crate) fn notices(count: usize) -> String {
+    if crate::i18n::translation("{n} notices").is_some() {
+        return crate::i18n::phrase("{n} notices", &[("n", &count)]);
+    }
     if count == 1 {
         "1 notice".to_string()
     } else {

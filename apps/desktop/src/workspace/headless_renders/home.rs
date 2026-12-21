@@ -3,7 +3,7 @@
 //! palette searching titles and Project names. They run on a Vault of their
 //! own, so earlier scenes' documents don't crowd the strip; the fixture
 //! Vault comes back after.
-use super::{Driver, Result};
+use super::{Driver, Result, languages};
 use mdoc_vault::{
     DocumentOrigin, NewDocument, NewProject, NewReply, ReplyOwner, SourceKind, Vault,
 };
@@ -80,6 +80,7 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
         fixture
     })?;
     d.capture("home-strip")?;
+    languages::library(d)?;
     // Files over the library: where they go, and files it can't open.
     d.change(|w, _, cx| {
         w.home.hold_drop = true;
@@ -183,6 +184,7 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
         cx.notify();
     })?;
     d.capture("home-empty")?;
+    languages::empty(d)?;
 
     // Locked: the title and one line, nothing from the Vault.
     d.change(|w, _, cx| {
@@ -203,21 +205,34 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
 
     // The first run (#1437): the welcome over a locked Vault, its declined
     // dialog, then its second page and Home with only the sample.
-    d.change(|w, _, cx| {
+    d.change(|w, window, cx| {
         w.vault.opened(crate::workspace::vault::Opening::MayAsk);
         w.start_welcome(cx);
+        window.focus(&w.window.focus, cx);
         // The model not downloaded yet, whatever this machine has.
         if let Some(welcome) = w.welcome.as_mut() {
             welcome.model = 816_000_000;
         }
     })?;
     d.capture("welcome")?;
-    d.change(|w, _, cx| {
+    // The first-run language group shares its controls with General, but
+    // wraps in the narrower welcome column and applies the choice here.
+    languages::select(d, "ru")?;
+    d.change(|w, window, cx| {
+        w.welcome.as_mut().unwrap().languages_open = true;
+        window.focus(&w.window.focus, cx);
+        cx.notify();
+    })?;
+    d.capture("welcome-language")?;
+    languages::select(d, "en")?;
+    d.change(|w, window, cx| {
+        window.focus(&w.window.focus, cx);
         // As a declined dialog leaves it: the Vault denied too.
         w.vault.opened(crate::workspace::vault::Opening::Key(
             mdoc_store::os_key::KeyError::KeyDenied,
         ));
         if let Some(welcome) = w.welcome.as_mut() {
+            welcome.languages_open = false;
             welcome.denied = true;
         }
         cx.notify();
@@ -225,8 +240,9 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
     d.capture("welcome-denied")?;
     let sample = Vault::open(dir.path().join("sample"), &[8; 32]).map_err(|e| e.to_string())?;
     crate::workspace::sample::seed(&sample)?;
-    d.change(move |w, _, cx| {
+    d.change(move |w, window, cx| {
         w.restore_vault_for_render(Arc::new(sample));
+        window.focus(&w.window.focus, cx);
         w.projects.clear();
         w.load_projects(cx);
         if let Some(welcome) = w.welcome.as_mut() {
@@ -236,9 +252,11 @@ pub(super) fn scenes(d: &mut Driver) -> Result<()> {
         cx.notify();
     })?;
     d.capture("welcome-model")?;
-    d.change(|w, _, cx| {
+    d.change(|w, window, cx| {
+        // Leave the welcome just as finish_welcome does. Its controls
+        // are no longer in the focus tree on Home.
         w.welcome = None;
-        cx.notify();
+        w.show_home(window, cx);
     })?;
     d.capture("home-sample")?;
 

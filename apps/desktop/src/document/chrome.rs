@@ -6,6 +6,7 @@ use super::DocumentView;
 use crate::commands::table;
 use crate::document::ReadingView;
 use crate::document::text;
+use crate::i18n::t;
 use crate::{
     document::spelling::ToggleDocumentSpelling,
     review::PiiApplyAll,
@@ -54,12 +55,12 @@ impl DocumentView {
             Some(true) => div()
                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_TITLE))
                 .text_color(accent)
-                .child(text::DROP_TO_OPEN)
+                .child(t(text::DROP_TO_OPEN))
                 .into_any_element(),
             Some(false) => div()
                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_TITLE))
                 .text_color(p.header_muted)
-                .child(text::NO_SUPPORTED_FILES)
+                .child(t(text::NO_SUPPORTED_FILES))
                 .into_any_element(),
             None => div()
                 .flex()
@@ -67,7 +68,7 @@ impl DocumentView {
                 .items_center()
                 .gap_2()
                 .child(
-                    ui::primary_button("empty-page-open", text::OPEN_FILES, theme, true)
+                    ui::primary_button("empty-page-open", t(text::OPEN_FILES), theme, true)
                         .flex()
                         .items_center()
                         .gap_2()
@@ -90,14 +91,14 @@ impl DocumentView {
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                         .text_color(p.header_muted)
                         .child(mdoc_import::import::supported_formats())
-                        .child(text::SELECT_SEVERAL),
+                        .child(t(text::SELECT_SEVERAL)),
                 )
                 .child(
                     div()
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                         .text_color(p.header_muted)
                         .opacity(0.7)
-                        .child(text::OR_JUST_START_TYPING),
+                        .child(t(text::OR_JUST_START_TYPING)),
                 )
                 .child(local_note(theme))
                 .into_any_element(),
@@ -186,11 +187,12 @@ impl DocumentView {
                 // After a failed conversion the same action is a retry; say so,
                 // since a click that fails again changes nothing on screen.
                 let label = if self.error.is_some() {
-                    text::TRY_AGAIN
+                    t(text::TRY_AGAIN)
                 } else {
-                    text::CONVERT_TO_MARKDOWN
+                    t(text::CONVERT_TO_MARKDOWN)
                 };
                 ui::filled_button("primary-action", label, theme, true)
+                    .whitespace_nowrap()
                     .when(cfg!(test), |v| {
                         v.debug_selector(|| "primary-convert".into())
                     })
@@ -198,10 +200,11 @@ impl DocumentView {
                     .into_any_element()
             }
             Primary::Pseudonymize => {
-                ui::filled_button("primary-action", text::FIND_NAMES, theme, true)
+                ui::filled_button("primary-action", t(text::FIND_NAMES), theme, true)
+                    .whitespace_nowrap()
                     .tooltip(crate::ui::style::tooltip(
                         crate::commands::shortcuts::tip(
-                            text::FIND_NAMES_TO_REPLACE,
+                            t(text::FIND_NAMES_TO_REPLACE),
                             &crate::review::Pseudonymize,
                         ),
                         theme,
@@ -221,6 +224,7 @@ impl DocumentView {
                     text::replace_names_label(n, self.pending_place_count(cx))
                 };
                 ui::filled_button("primary-action", label, theme, true)
+                    .whitespace_nowrap()
                     .when(cfg!(test), |v| v.debug_selector(|| "primary-apply".into()))
                     .child(ui::key_hint(format!("{modifier}↩")))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(PiiApplyAll), cx))
@@ -229,10 +233,11 @@ impl DocumentView {
             // Reviewed: the next step is the copy itself, at once; Share
             // and the reply wait in the inspector.
             Primary::Share => {
-                let label = crate::commands::table::COPY_FOR_AI.label;
+                let label = t(table::COPY_FOR_AI.label);
                 let copied = self.copy_feedback.is_some() && self.copied_for_ai;
                 ui::filled_button("primary-action", "", theme, true)
-                    .aria_label(ui::copy_label(copied, label))
+                    .whitespace_nowrap()
+                    .aria_label(t(ui::copy_label(copied, table::COPY_FOR_AI.label)))
                     // "Copied" takes the label's place, not its width.
                     .relative()
                     .child(div().when(copied, |v| v.opacity(0.)).child(label))
@@ -251,7 +256,7 @@ impl DocumentView {
                                         .size(px(ui::tokens::ICON_SMALL))
                                         .text_color(theme.palette().on_primary),
                                 )
-                                .child(ui::copy_label(true, label)),
+                                .child(t(ui::text::COPIED)),
                         )
                     })
                     .when(cfg!(test), |v| v.debug_selector(|| "primary-share".into()))
@@ -278,11 +283,11 @@ impl DocumentView {
             || self.preview.failed();
         let reviewable = self.can_show_replacements();
         let panel = if self.panel_drawn() {
-            text::HIDE_REPLACEMENTS
+            t(text::HIDE_REPLACEMENTS)
         } else {
-            text::SHOW_REPLACEMENTS
+            t(text::SHOW_REPLACEMENTS)
         };
-        let name = self.display_name();
+        let name = self.display_title();
         // Right after Move to New Project the Project's name is ready to
         // edit here (#1313): Enter, Tab or a click away saves, Esc keeps it.
         let project =
@@ -333,29 +338,36 @@ impl DocumentView {
                         .child(link.name.clone())
                         .into_any_element(),
                 });
+        // Keep a long breadcrumb inside the space left by the toolbar.
         let crumb = div()
             .flex()
+            .when(self.project_name_field.is_none(), |v| v.overflow_hidden())
             .items_center()
             .gap(px(6.))
             .min_w_0()
             .flex_shrink(1.)
             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
-            .when_some(project, |v, project_name| {
-                v.child(project_name).child(
-                    gpui::svg()
-                        .data(ui::Icon::ChevronRight.data())
-                        .size(px(12.))
-                        .flex_shrink_0()
-                        .text_color(p.header_muted),
-                )
-            })
+            .when_some(
+                project.filter(|_| {
+                    self.project_name_field.is_some() || self.chrome_width(window) >= 720.
+                }),
+                |v, project_name| {
+                    v.child(project_name).child(
+                        gpui::svg()
+                            .data(ui::Icon::ChevronRight.data())
+                            .size(px(12.))
+                            .flex_shrink_0()
+                            .text_color(p.header_muted),
+                    )
+                },
+            )
             .child({
                 // A long file name keeps its extension; hover shows it whole.
                 let (stem, extension) = split_extension(&name);
                 div()
                     .id("document-name")
                     .flex()
-                    .min_w(px(40.))
+                    .min_w_0()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .tooltip(crate::ui::style::tooltip(name.to_string(), theme))
                     .child(div().min_w_0().truncate().child(stem.to_string()))
@@ -455,8 +467,7 @@ impl DocumentView {
                 .when(!detached, |v| v.border_b_1().border_color(p.border)),
             self.title.armed.clone(),
         )
-        .child(crumb)
-        .child(div().flex_1().min_w_0())
+        .child(crumb.flex_grow(1.))
         .child(ui::no_drag(controls));
         ui::title_bar(bar, (!detached).then_some(p.border), window, theme)
     }
@@ -510,15 +521,22 @@ impl DocumentView {
                 .find(|(view, _)| *view == current)
                 .map_or(text::VIEW_TEXT, |(_, label)| *label);
             return Some(
-                ui::control("view-switch-compact", format!("{label} ▾"), theme, true)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                ui::control(
+                    "view-switch-compact",
+                    format!("{} ▾", t(label)),
+                    theme,
+                    true,
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.show_reading_view(next, window, cx)
-                    }))
-                    .into_any_element(),
+                    }),
+                )
+                .into_any_element(),
             );
         }
         Some(
-            ui::segmented("view-switch", text::VIEW, theme)
+            ui::segmented("view-switch", t(text::VIEW), theme)
                 .mr_2()
                 .children(
                     shown
@@ -543,7 +561,7 @@ impl DocumentView {
             .child(
                 ui::header_menu_icon(
                     "header-more",
-                    text::MORE_ACTIONS,
+                    t(text::MORE_ACTIONS),
                     ui::Icon::More,
                     theme,
                     open,
@@ -568,18 +586,18 @@ impl DocumentView {
     /// work. The menu shows it and screen readers hear it.
     pub(crate) fn alias_actions_reason(&self) -> Option<&'static str> {
         if self.lifecycle.source_only() {
-            Some(text::CONVERT_FIRST)
+            Some(t(text::CONVERT_FIRST))
         } else if !self.can_copy_markdown() {
-            Some(text::AVAILABLE_ONCE_LOADED)
+            Some(t(text::AVAILABLE_ONCE_LOADED))
         } else if self.has_applied_aliases() {
             None
         } else if self.pii.review().variants().is_empty() {
-            Some(text::PSEUDONYMIZE_FIRST)
+            Some(t(text::PSEUDONYMIZE_FIRST))
         } else if self.pii.review().remaining() > 0 {
-            Some(text::APPLY_REPLACEMENTS_FIRST)
+            Some(t(text::APPLY_REPLACEMENTS_FIRST))
         } else {
             // Every proposal was kept as the original.
-            Some(text::NO_NAMES_REPLACED)
+            Some(t(text::NO_NAMES_REPLACED))
         }
     }
 
@@ -634,7 +652,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-copy-for-ai",
                 Icon::Anonymous,
-                table::COPY_FOR_AI.label,
+                t(table::COPY_FOR_AI.label),
                 0,
                 dispatch(table::COPY_FOR_AI.make),
             )
@@ -643,7 +661,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-paste-reply",
                 Icon::Reply,
-                table::PASTE_AI_REPLY.label,
+                t(table::PASTE_AI_REPLY.label),
                 0,
                 dispatch(table::PASTE_AI_REPLY.make),
             )
@@ -652,7 +670,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-copy-markdown",
                 Icon::Copy,
-                table::COPY_MARKDOWN.label,
+                t(table::COPY_MARKDOWN.label),
                 1,
                 dispatch(table::COPY_MARKDOWN.make),
             )
@@ -661,7 +679,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-export",
                 Icon::Share,
-                table::EXPORT_MARKDOWN.label,
+                t(table::EXPORT_MARKDOWN.label),
                 1,
                 dispatch(table::EXPORT_MARKDOWN.make),
             )
@@ -670,7 +688,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-notes",
                 Icon::StickyNote,
-                table::NOTES.label,
+                t(table::NOTES.label),
                 2,
                 on(|this, window, cx| this.show_notes(window, cx)),
             )
@@ -678,7 +696,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-history",
                 Icon::History,
-                text::WHAT_YOU_DID,
+                t(text::WHAT_YOU_DID),
                 2,
                 on(|this, window, cx| this.open_decision_history(window, cx)),
             ),
@@ -688,7 +706,7 @@ impl DocumentView {
                 if spelling_on && misspelled > 0 {
                     text::spelling_count(misspelled)
                 } else {
-                    text::SPELLING.into()
+                    t(text::SPELLING).into()
                 },
                 2,
                 dispatch(|| Box::new(ToggleDocumentSpelling)),
@@ -698,7 +716,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-rescan",
                 Icon::Refresh,
-                text::RESCAN,
+                t(text::RESCAN),
                 2,
                 on(|this, window, cx| {
                     this.focus_text(window, cx);
@@ -710,7 +728,7 @@ impl DocumentView {
             MenuItem::new(
                 "more-close",
                 Icon::Close,
-                table::CLOSE.label,
+                t(table::CLOSE.label),
                 3,
                 dispatch(table::CLOSE.make),
             )
@@ -736,25 +754,24 @@ impl DocumentView {
     /// Why this document can't move now, if it can't: what Move to… says.
     pub(crate) fn move_reason(&self) -> Option<&'static str> {
         if self.session.document.vault.is_none() {
-            Some(text::ONLY_VAULT_DOCUMENTS_MOVE)
+            Some(t(text::ONLY_VAULT_DOCUMENTS_MOVE))
         } else if self.lifecycle.source_only() {
-            Some(text::CONVERT_FIRST)
+            Some(t(text::CONVERT_FIRST))
         } else if !self.lifecycle.ready() || self.lifecycle.loading() {
-            Some(text::AVAILABLE_ONCE_LOADED)
+            Some(t(text::AVAILABLE_ONCE_LOADED))
         } else {
             None
         }
     }
 }
 
-/// "Documents stay on this Mac", explained on hover. Literally
-/// true: the only network use is the update check and chosen model downloads.
+/// Where the document is processed, explained on hover.
 fn local_note(theme: crate::ui::style::Theme) -> impl IntoElement {
     let p = theme.pdf_style();
     let machine = if cfg!(target_os = "macos") {
-        text::THIS_MAC
+        t(text::THIS_MAC)
     } else {
-        text::THIS_COMPUTER
+        t(text::THIS_COMPUTER)
     };
     let detail = text::runs_on(machine);
     div()

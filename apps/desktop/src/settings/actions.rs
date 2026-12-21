@@ -77,11 +77,15 @@ impl Panel {
         self.recovery.forget();
         self.ai.forget(cx);
         self.number_error = None;
+        self.clear_language_error();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.error = self
-            .save_error
-            .clone()
-            .or_else(|| self.shared.borrow().error.as_ref().map(ToString::to_string));
+        self.error = self.save_error.clone().or_else(|| {
+            self.shared
+                .borrow()
+                .error
+                .as_ref()
+                .map(text::settings_error)
+        });
         self.update_fields(cx);
         self.previous = window.focused(cx);
         self.open = true;
@@ -160,9 +164,12 @@ impl Panel {
         cx.notify();
     }
 
-    fn update_fields(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn update_fields(&mut self, cx: &mut Context<Self>) {
         self.confidence.update(cx, |i, cx| {
-            i.set_value(self.draft.ocr.minimum_confidence.to_string(), cx)
+            i.set_value(
+                text::confidence_value(self.draft.ocr.minimum_confidence),
+                cx,
+            )
         });
     }
 
@@ -174,10 +181,9 @@ impl Panel {
     }
 
     pub(super) fn commit_number(&mut self, cx: &mut Context<Self>) {
-        let value = (self.confidence.read(cx).value().trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v));
+        let value = text::parse_confidence(self.confidence.read(cx).value());
         let Some(value) = value else {
-            self.number_error = Some(text::NUMBER_OUT_OF_RANGE.into());
+            self.number_error = Some(text::NUMBER_OUT_OF_RANGE);
             cx.notify();
             return;
         };
@@ -194,6 +200,7 @@ impl Panel {
         let defaults = Preferences::default();
         match self.category {
             Category::General => {
+                self.choose_language(Default::default(), cx);
                 self.draft.updates = defaults.updates;
                 // Notes already seen stay seen.
                 self.draft.general.menu_bar = defaults.general.menu_bar;
@@ -207,9 +214,7 @@ impl Panel {
             }
             Category::Recognition => {
                 self.draft.ocr = defaults.ocr;
-                self.confidence.update(cx, |i, cx| {
-                    i.set_value(self.draft.ocr.minimum_confidence.to_string(), cx)
-                });
+                self.update_fields(cx);
                 self.number_error = None;
             }
             Category::Spelling => self.draft.spelling = defaults.spelling,
@@ -338,7 +343,7 @@ impl Panel {
                         if this.ai_connector_saved_on() {
                             cx.emit(Event::AiConnectorShown(true));
                         }
-                        this.error = Some(text::not_saved(e));
+                        this.error = Some(text::not_saved(text::settings_error(&e)));
                         this.save_error = this.error.clone();
                     }
                 }

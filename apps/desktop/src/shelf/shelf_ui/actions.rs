@@ -207,7 +207,7 @@ impl ShelfView {
         // review of #2014, finding 1).
         let workspace = self.workspace;
         let summary = match cx.read_from_clipboard().and_then(|item| item.text()) {
-            None => text::NO_TEXT.to_string(),
+            None => crate::i18n::t(text::NO_TEXT).to_string(),
             Some(text) => match row {
                 ClipboardRow::Restore => {
                     let restored = workspace.update(cx, |workspace, _, cx| {

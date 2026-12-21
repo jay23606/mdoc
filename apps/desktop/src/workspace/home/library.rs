@@ -56,7 +56,7 @@ impl Workspace {
             MenuItem::new(
                 "home-add-open",
                 Icon::Open,
-                text::OPEN_FILES,
+                crate::i18n::t(text::OPEN_FILES),
                 0,
                 dispatch(|| Box::new(Open)),
             )
@@ -65,7 +65,7 @@ impl Workspace {
             MenuItem::new(
                 "home-add-new",
                 Icon::FilePlus,
-                text::NEW_DOCUMENT,
+                crate::i18n::t(text::NEW_DOCUMENT),
                 0,
                 dispatch(|| Box::new(New)),
             )
@@ -74,7 +74,7 @@ impl Workspace {
             MenuItem::new(
                 "home-add-paste",
                 Icon::Copy,
-                text::PASTE_AS_DOCUMENT,
+                crate::i18n::t(text::PASTE_AS_DOCUMENT),
                 0,
                 dispatch(|| Box::new(super::PasteAsNewTab)),
             )
@@ -82,7 +82,7 @@ impl Workspace {
             MenuItem::new(
                 "home-add-project",
                 Icon::FolderPlus,
-                text::NEW_PROJECT,
+                crate::i18n::t(text::NEW_PROJECT),
                 1,
                 dispatch(|| Box::new(NewProject)),
             )
@@ -91,7 +91,7 @@ impl Workspace {
             MenuItem::new(
                 "home-restore",
                 Icon::Reply,
-                text::PASTE_AI_REPLY,
+                crate::i18n::t(text::PASTE_AI_REPLY),
                 2,
                 dispatch(|| Box::new(PasteAiResponse)),
             )
@@ -117,8 +117,9 @@ impl Workspace {
         };
         ui::reveal_focus(
             ui::control("home-add", "", theme, true)
+                .whitespace_nowrap()
                 .when(cfg!(test), |v| v.debug_selector(|| "home-add".into()))
-                .aria_label(text::ADD_MENU)
+                .aria_label(crate::i18n::t(text::ADD_MENU))
                 .aria_expanded(open)
                 .track_focus(&focus)
                 .flex_shrink_0()
@@ -133,7 +134,7 @@ impl Workspace {
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .when(open, |v| v.bg(p.placeholder_bg))
                 .child(icon(ui::Icon::Plus, crate::ui::tokens::ICON_SMALL))
-                .child(text::ADD)
+                .child(crate::i18n::t(text::ADD))
                 .child(icon(ui::Icon::ChevronDown, crate::ui::tokens::ICON_SMALL))
                 .child(
                     gpui::canvas(move |b, _, _| drawn.set(b), |_, _, _, _| {})
@@ -176,7 +177,7 @@ impl Workspace {
                             .flex_1()
                             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_DISPLAY))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(text::LIBRARY),
+                            .child(crate::i18n::t(text::LIBRARY)),
                     )
                     .when(summary.is_some(), |v| v.child(self.home_add_button(cx))),
             )
@@ -286,7 +287,7 @@ impl Workspace {
         let place = |project: Option<&str>| -> String {
             match project.and_then(|id| projects.get(id)) {
                 Some(project) => project.name.clone(),
-                None => text::UNFILED.to_string(),
+                None => crate::i18n::t(text::UNFILED).to_string(),
             }
         };
         let shared = shared_titles(&documents);
@@ -330,9 +331,9 @@ impl Workspace {
                 }
             };
             let status = if alert {
-                crate::workspace::projects::text::NEEDS_REVIEW
+                crate::i18n::t(crate::workspace::projects::text::NEEDS_REVIEW)
             } else {
-                text::SAVED_REPLY
+                crate::i18n::t(text::SAVED_REPLY)
             };
             let age = home::age(card.at(), now);
             let label = text::card_label(&title, format, &place, status, &age);
@@ -461,9 +462,9 @@ impl Workspace {
                 .flex_col()
                 .gap(px(GUTTER))
                 .child(section(if reviewing {
-                    text::CONTINUE_REVIEWING
+                    crate::i18n::t(text::CONTINUE_REVIEWING)
                 } else {
-                    text::CONTINUE
+                    crate::i18n::t(text::CONTINUE)
                 }))
                 .child(rows)
                 .into_any_element(),
@@ -487,7 +488,7 @@ impl Workspace {
         let shown = if expanded { total } else { total.min(limit) };
         let toggle = (total > limit).then(|| {
             let label = if expanded {
-                text::SHOW_FEWER.to_string()
+                crate::i18n::t(text::SHOW_FEWER).to_string()
             } else {
                 text::show_all(total)
             };
@@ -531,7 +532,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(section(text::PROJECTS))
+                        .child(section(crate::i18n::t(text::PROJECTS)))
                         .child(div().flex_1())
                         .children(toggle),
                 )
@@ -575,7 +576,7 @@ impl Workspace {
         let calm = if project.documents == 0 {
             ""
         } else {
-            text::ALL_REVIEWED
+            crate::i18n::t(text::ALL_REVIEWED)
         };
         let sample = project.sample;
         let try_sample = sample
@@ -630,38 +631,21 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .pt(px(2.))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(crate::ui::tokens::text(
-                                            crate::ui::tokens::TEXT_LEAD,
-                                        ))
-                                        .line_height(px(CARD_TITLE_LINE))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(p.header_fg)
-                                        .line_clamp(2)
-                                        .text_ellipsis()
-                                        .child(name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .text_size(crate::ui::tokens::text(
-                                            crate::ui::tokens::TEXT_SMALL,
-                                        ))
-                                        .text_color(p.header_muted)
-                                        .child(div().min_w_0().truncate().child(counts))
-                                        .when(sample, |v| v.child(sample_tag(theme))),
-                                ),
+                                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_LEAD))
+                                .line_height(px(CARD_TITLE_LINE))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(p.header_fg)
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(name.clone()),
                         )
                         .child(
                             self.object_more(
                                 format!("home-project-menu-{index}"),
-                                crate::workspace::projects::text::actions_for(&name),
+                                crate::i18n::phrase(
+                                    "Actions for Project {name}",
+                                    &[("name", &name)],
+                                ),
                                 of,
                                 Some(row),
                                 &controls,
@@ -670,17 +654,37 @@ impl Workspace {
                             .flex_shrink_0(),
                         ),
                 )
+                // Let translated counts use the card's full width, including
+                // the space below the folder and menu buttons.
+                .child(
+                    div()
+                        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
+                        .text_color(p.header_muted)
+                        .child(counts)
+                        .when(sample && try_sample.is_none(), |v| {
+                            v.child(sample_tag(theme))
+                        }),
+                )
                 .child(match try_sample {
                     // The sample's way in, where a status would be: the
                     // card's own words, the whole card its button.
-                    Some(_) => self.card_foot(
-                        div()
-                            .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(p.header_fg)
-                            .child(format!("{} →", crate::workspace::sample::TRY)),
-                        String::new(),
-                    ),
+                    Some(_) => div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(p.header_fg)
+                                .child(format!(
+                                    "{} →",
+                                    crate::i18n::t(crate::workspace::sample::TRY)
+                                )),
+                        )
+                        .child(sample_tag(theme)),
                     None => self.card_foot(self.status_line(alert.as_deref(), calm, false), day),
                 }),
             focus,
@@ -725,7 +729,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(section(text::UNFILED))
+                .child(section(crate::i18n::t(text::UNFILED)))
                 .child(
                     div()
                         .id("home-unfiled")
@@ -748,7 +752,7 @@ impl Workspace {
         let accent = theme.accent();
         let refused = count == 0;
         let label = if refused {
-            text::CANT_BE_OPENED.to_string()
+            crate::i18n::t(text::CANT_BE_OPENED).to_string()
         } else {
             text::add_files(count)
         };
@@ -802,5 +806,5 @@ fn sample_tag(theme: crate::ui::style::Theme) -> gpui::Div {
         .border_color(p.border)
         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
         .text_color(p.header_muted)
-        .child(crate::workspace::sample::TAG)
+        .child(crate::i18n::t(crate::workspace::sample::TAG))
 }

@@ -3,21 +3,26 @@
 //! is a constant or a function here, with its counts and plurals worded only
 //! here.
 
+use crate::i18n::{localized, phrase, t};
+
 // ---- Export ---------------------------------------------------------------
 
 /// An export that could not read its Project.
 pub(crate) fn export_failed(error: impl std::fmt::Display) -> String {
-    format!("Could not export the Project: {error}")
+    phrase(
+        "Could not export the Project: {error}",
+        &[("error", &error)],
+    )
 }
 /// The folder picker's button.
 pub(crate) fn export_here(name: &str) -> String {
-    format!("Export \u{201c}{name}\u{201d} Here")
+    phrase("Export “{name}” Here", &[("name", &name)])
 }
 /// The folder picker did not open.
 pub(crate) fn chooser_failed(name: &str, error: impl std::fmt::Display) -> String {
-    format!(
-        "Could not export \u{201c}{name}\u{201d}: the folder chooser \
-         didn't open. {error}"
+    phrase(
+        "Could not export “{name}”: the folder chooser didn't open. {error}",
+        &[("name", &name), ("error", &error)],
     )
 }
 /// A title in curly quotes, as a notice lists it.
@@ -27,10 +32,9 @@ pub(crate) fn quoted(title: impl std::fmt::Display) -> String {
 
 /// Why an export did not start: these could not be saved first.
 pub(crate) fn unsaved_notice(name: &str, unsaved: &[String]) -> String {
-    format!(
-        "Could not export \u{201c}{name}\u{201d}: {} could not be saved, so the export \
-         would miss the latest changes. Nothing was exported.",
-        unsaved.join(", ")
+    phrase(
+        "Could not export “{name}”: {unsaved} could not be saved, so the export would miss the latest changes. Nothing was exported.",
+        &[("name", &name), ("unsaved", &unsaved.join(", "))],
     )
 }
 
@@ -41,19 +45,31 @@ pub(crate) fn exported_notice(
 ) -> String {
     let exported = match exported {
         Ok(exported) => exported,
-        Err(error) => return format!("Could not export \u{201c}{name}\u{201d}: {error}"),
+        Err(error) => {
+            return phrase(
+                "Could not export “{name}”: {error}",
+                &[("name", &name), ("error", &error)],
+            );
+        }
     };
     let folder = dunce::simplified(&exported.folder).display().to_string();
-    let written = match exported.documents {
+    let n = exported.documents;
+    let written = localized("{n} documents", &[("n", &n)], || match n {
         1 => "1 document".to_string(),
         n => format!("{n} documents"),
-    };
-    let mut notice = format!("Exported {written} of \u{201c}{name}\u{201d} to {folder}.");
+    });
+    let mut notice = phrase(
+        "Exported {written} of “{name}” to {folder}.",
+        &[("written", &written), ("name", &name), ("folder", &folder)],
+    );
     if !exported.failed.is_empty() {
         let failed: Vec<String> = (exported.failed.iter())
             .map(|(title, error)| format!("\u{201c}{title}\u{201d} ({error})"))
             .collect();
-        notice.push_str(&format!(" Not written in full: {}.", failed.join(", ")));
+        notice.push_str(&phrase(
+            " Not written in full: {failed}.",
+            &[("failed", &failed.join(", "))],
+        ));
     }
     notice
 }
@@ -262,36 +278,51 @@ pub(crate) const FORGET_IDENTITY_MENU: &str = "Forget identity…";
 pub(crate) fn forget_identity_question(aliases: &[String]) -> String {
     let quoted: Vec<String> = aliases.iter().map(|alias| format!("“{alias}”")).collect();
     match quoted.as_slice() {
-        [] => "Forget identity?".into(),
-        [one] => format!("Forget identity {one}?"),
-        [rest @ .., last] => format!("Forget identities {} and {last}?", rest.join(", ")),
+        [] => t("Forget identity?").into(),
+        [one] => phrase("Forget identity {alias}?", &[("alias", one)]),
+        [rest @ .., last] => localized(
+            "Forget identities {aliases}?",
+            &[("aliases", &quoted.join(", "))],
+            || format!("Forget identities {} and {last}?", rest.join(", ")),
+        ),
     }
 }
 /// The detail under Forget's question for `count` identities; `changed`:
 /// it asks again because the identities changed while it asked (#1665).
 pub(crate) fn forget_identity_detail(count: usize, changed: bool) -> String {
-    let changed = match changed {
-        true => "The identities to forget changed since you were asked. ",
-        false => "",
+    // After forgetting a merged group each name shows its own alias again.
+    let detail = if count > 1 {
+        t(
+            "Their originals are forgotten from this Project and its documents. In document text, each merged name shows its own alias again. This cannot be undone.",
+        )
+    } else {
+        t(
+            "Its originals are forgotten from this Project and its documents. Document text is untouched. This cannot be undone.",
+        )
     };
-    // A forgotten name shows as itself (names.md, forget), so a merged
-    // group's text changes: each merged name shows its own alias again.
-    let (whose, text) = match count > 1 {
-        true => (
-            "Their",
-            "In document text, each merged name shows its own alias again.",
-        ),
-        false => ("Its", "Document text is untouched."),
-    };
-    format!(
-        "{changed}{whose} originals are forgotten from this Project and its documents. {text} This cannot be undone."
-    )
+    if changed {
+        format!(
+            "{} {detail}",
+            t("The identities to forget changed since you were asked.")
+        )
+    } else {
+        detail.into()
+    }
 }
-pub(crate) const FORGET_IDENTITY: &str = "Forget Identity";
+pub(crate) fn forget_button(count: usize) -> &'static str {
+    if count > 1 {
+        "Forget Identities"
+    } else {
+        "Forget Identity"
+    }
+}
 /// Forget's answer after another window or app merged or forgot that
 /// identity meanwhile (#1706).
 pub(crate) fn forget_identity_gone(alias: &str) -> String {
-    format!("Nothing was forgotten: another window or app changed “{alias}” since you were asked.")
+    phrase(
+        "Nothing was forgotten: another window or app changed “{alias}” since you were asked.",
+        &[("alias", &alias)],
+    )
 }
 pub(crate) const NO_NAMES: &str =
     "No names yet. Names replaced in this Project's documents appear here.";
@@ -302,14 +333,20 @@ pub(crate) const UNUSED: &str = "Unused";
 /// (Decision 25), with its category when that differs (Decision 75).
 pub(crate) fn same_name_as(alias: &str, category: Option<&str>) -> String {
     match category {
-        Some(category) => format!("Same name as {alias} ({category})"),
-        None => format!("Same name as {alias}"),
+        Some(category) => phrase(
+            "Same name as {alias} ({category})",
+            &[("alias", &alias), ("category", &category)],
+        ),
+        None => phrase("Same name as {alias}", &[("alias", &alias)]),
     }
 }
 pub(crate) const MERGE: &str = "Merge";
 /// A name linked into the row's, with its Unmerge.
 pub(crate) fn merged_name(alias: &str, wording: &str) -> String {
-    format!("Merged: {alias} · {wording}")
+    phrase(
+        "Merged: {alias} · {wording}",
+        &[("alias", &alias), ("wording", &wording)],
+    )
 }
 pub(crate) const UNMERGE: &str = "Unmerge";
 pub(crate) const RENAME_NAME: &str = "Rename";
@@ -317,7 +354,10 @@ pub(crate) const NEW_ALIAS: &str = "New alias";
 pub(crate) const SAVE_ALIAS: &str = "Save";
 /// A rename to an alias another name holds or held (Decision 27).
 pub(crate) fn alias_held(alias: &str) -> String {
-    format!("{alias} is another name's alias, given to it or used before. Choose another alias.")
+    phrase(
+        "{alias} is another name's alias, given to it or used before. Choose another alias.",
+        &[("alias", &alias)],
+    )
 }
 pub(crate) const INVALID_ALIAS: &str =
     "An alias starts with a letter and holds only letters, digits, - and _.";
@@ -327,11 +367,14 @@ pub(crate) const GENERATED_ALIAS: &str =
     "An alias may not look like one mdoc gives, such as PERSON_1.";
 /// Merge refused across categories (Decision 48): the user changes one first.
 pub(crate) fn other_category(theirs: &str) -> String {
-    format!("That name's category is {theirs}. Give this one the same category first, then merge.")
+    phrase(
+        "That name's category is {theirs}. Give this one the same category first, then merge.",
+        &[("theirs", &theirs)],
+    )
 }
 /// Gives the row's name the other's category.
 pub(crate) fn make_it(category: &str) -> String {
-    format!("Change to {category}")
+    phrase("Change to {category}", &[("category", &category)])
 }
 /// Any other refusal: the list changed under the action.
 pub(crate) const NAME_CHANGED: &str = "That name changed meanwhile. Try again.";
@@ -393,42 +436,59 @@ pub(crate) fn day_month(day: impl std::fmt::Display, month: usize) -> String {
 
 /// Projects that could not be read when the Vault opened.
 pub(crate) fn projects_not_opened(failed: usize) -> String {
-    if failed == 1 {
-        "1 Project could not be opened. It is damaged or saved with another key.".into()
-    } else {
-        format!(
-            "{failed} Projects could not be opened. They are damaged or saved with \
-                     another key."
-        )
-    }
+    localized(
+        "{failed} Projects could not be opened. They are damaged or saved with another key.",
+        &[("failed", &failed)],
+        || {
+            if failed == 1 {
+                "1 Project could not be opened. It is damaged or saved with another key.".into()
+            } else {
+                format!(
+                    "{failed} Projects could not be opened. They are damaged or saved with another key."
+                )
+            }
+        },
+    )
 }
 /// A move that could not start.
 pub(crate) fn could_not_move_curly(title: &str, error: impl std::fmt::Display) -> String {
-    format!("Could not move \u{201c}{title}\u{201d}: {error}")
+    phrase(
+        "Could not move “{title}”: {error}",
+        &[("title", &title), ("error", &error)],
+    )
 }
 /// A move the Vault refused.
 pub(crate) fn could_not_move(title: &str, error: impl std::fmt::Display) -> String {
-    format!("Could not move “{title}”: {error}")
+    phrase(
+        "Could not move “{title}”: {error}",
+        &[("title", &title), ("error", &error)],
+    )
 }
 /// Asks before a move to Project `place`, which forgot `names`.
 pub(crate) fn forgotten_there(names: &[&str], place: &str) -> String {
     let names = match names {
+        _ if crate::i18n::translation("You forgot {names} in “{place}”.").is_some() => {
+            names.join(", ")
+        }
         [one] => one.to_string(),
         [one, two] => format!("{one} and {two}"),
         [more @ .., last] => format!("{}, and {last}", more.join(", ")),
         [] => String::new(),
     };
-    format!("You forgot {names} in “{place}”.")
+    phrase(
+        "You forgot {names} in “{place}”.",
+        &[("names", &names), ("place", &place)],
+    )
 }
 /// What that move does, and how to take it back.
 pub(crate) fn forgotten_there_detail(names: usize) -> &'static str {
-    if names == 1 {
+    t(if names == 1 {
         "If you move this document there, mdoc can't restore the name in it or in its replies. \
          You can move the document back to restore it."
     } else {
         "If you move this document there, mdoc can't restore these names in it or in its replies. \
          You can move the document back to restore them."
-    }
+    })
 }
 /// The question's button that moves it.
 pub(crate) const MOVE: &str = "Move";
@@ -436,80 +496,104 @@ pub(crate) const MOVE: &str = "Move";
 pub(crate) const UNFILED: &str = "Unfiled";
 /// The toast after an Undo.
 pub(crate) fn moved_back(title: &str, place: &str) -> String {
-    format!("“{title}” moved back to {place}.")
+    phrase(
+        "“{title}” moved back to {place}.",
+        &[("title", &title), ("place", &place)],
+    )
 }
 /// The toast after a move, with the aliases it renumbered.
 pub(crate) fn moved(title: &str, place: &str, renumbered: usize) -> String {
     if renumbered > 0 {
-        format!(
-            "“{title}” moved to {place}. {renumbered} {} renumbered to fit.",
-            if renumbered == 1 { "alias" } else { "aliases" }
+        localized(
+            "“{title}” moved to {place}. {renumbered} aliases renumbered to fit.",
+            &[
+                ("title", &title),
+                ("place", &place),
+                ("renumbered", &renumbered),
+            ],
+            || {
+                format!(
+                    "“{title}” moved to {place}. {renumbered} {} renumbered to fit.",
+                    if renumbered == 1 { "alias" } else { "aliases" }
+                )
+            },
         )
     } else {
-        format!("“{title}” moved to {place}.")
+        phrase(
+            "“{title}” moved to {place}.",
+            &[("title", &title), ("place", &place)],
+        )
     }
 }
 /// A move took apart names merged where the document came from: the place
 /// it joined holds them apart, and a move links no two names there (#1527
 /// Decision 21).
 pub(crate) fn merged_names_apart(title: &str) -> String {
-    format!("Names merged where “{title}” came from are apart here. You can merge them again.")
+    phrase(
+        "Names merged where “{title}” came from are apart here. You can merge them again.",
+        &[("title", &title)],
+    )
 }
 /// Deleting a Project: the question.
 pub(crate) fn delete_project_question(name: &str) -> String {
-    format!("Delete the Project “{name}”?")
+    phrase("Delete the Project “{name}”?", &[("name", &name)])
 }
 /// The question's detail for a Project with no documents and `replies` of
 /// its own, and its button.
 pub(crate) fn delete_empty_detail(replies: usize) -> String {
-    let names = "Its names are deleted from this computer. This cannot be undone.";
-    match replies {
-        0 => names.into(),
-        n => format!("{names}\n\n{}.", replies_lost(n)),
-    }
+    let names = t("Its names are deleted from this computer. This cannot be undone.");
+    with_reply_warning(names.to_string(), 0, replies)
 }
 pub(crate) const DELETE_BUTTON: &str = "Delete";
-/// The question's detail with `count` documents and `replies` of the
-/// Project's own, which go whichever answer is taken.
+/// Moving a document keeps its replies, but the Project's own replies
+/// are lost whichever action is chosen.
 pub(crate) fn delete_detail(count: usize, replies: usize) -> String {
-    let (choice, them) = if count == 1 {
-        let choice = "Move its document to Unfiled, keeping its name replacements, or delete it \
-                      with the Project. This cannot be undone.";
-        (choice.to_string(), "document")
+    let choice = if count == 1 {
+        t("Move its document to Unfiled, keeping its name replacements, or delete it with the Project. This cannot be undone.").into()
     } else {
-        let choice = format!(
-            "Move its {count} documents to Unfiled, keeping their name replacements, or delete \
-             them with the Project. This cannot be undone."
-        );
-        (choice, "documents")
+        phrase(
+            "Move its {count} documents to Unfiled, keeping their name replacements, or delete them with the Project. This cannot be undone.",
+            &[("count", &count)],
+        )
     };
-    match replies {
-        0 => choice,
-        n => format!(
-            "{choice}\n\n{}, even if you move the {them} to Unfiled.",
-            replies_lost(n)
-        ),
-    }
+    with_reply_warning(choice, count, replies)
 }
-/// The Project's own replies, gone with it.
-fn replies_lost(n: usize) -> String {
-    match n {
-        1 => "1 saved AI reply will be permanently deleted".into(),
-        n => format!("{n} saved AI replies will be permanently deleted"),
+
+fn with_reply_warning(choice: String, documents: usize, n: usize) -> String {
+    if n == 0 {
+        return choice;
     }
+    let key = if documents == 0 {
+        "{n} saved AI replies will be permanently deleted."
+    } else {
+        "{n} saved AI replies will be permanently deleted, even if you move the documents to Unfiled."
+    };
+    let warning = localized(key, &[("n", &n)], || {
+        let replies = if n == 1 { "reply" } else { "replies" };
+        let suffix = match documents {
+            0 => ".",
+            1 => ", even if you move the document to Unfiled.",
+            _ => ", even if you move the documents to Unfiled.",
+        };
+        format!("{n} saved AI {replies} will be permanently deleted{suffix}")
+    });
+    format!("{choice}\n\n{warning}")
 }
 /// The question's buttons with documents.
 pub(crate) const DELETE_DOCUMENTS: &str = "Delete Documents";
 /// A delete whose member could not be saved first.
 pub(crate) fn delete_member_not_saved(name: &str, error: impl std::fmt::Display) -> String {
-    format!(
-        "Could not delete the Project: \u{201c}{name}\u{201d} could not be \
-                         saved first, so nothing was moved. {error}"
+    phrase(
+        "Could not delete the Project: “{name}” could not be saved first, so nothing was moved. {error}",
+        &[("name", &name), ("error", &error)],
     )
 }
 /// A delete the Vault refused.
 pub(crate) fn could_not_delete(error: impl std::fmt::Display) -> String {
-    format!("Could not delete the Project: {error}")
+    phrase(
+        "Could not delete the Project: {error}",
+        &[("error", &error)],
+    )
 }
 /// A delete whose members changed after its question.
 pub(crate) const DELETE_CHANGED: &str = "The Project's documents or AI replies changed before it was deleted, \

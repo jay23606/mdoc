@@ -2,7 +2,9 @@
 //! pseudonymized document out, and an AI reply box that restores in place
 //! with Copy reply and Open as tab.
 use super::Selection;
+use crate::i18n::{Language, phrase, t};
 use crate::review::text::{self, review_tab_label, share_status};
+use crate::review::view::{counted, localized};
 use crate::{
     document::{DocumentView, Inspector},
     review::refusal::Step,
@@ -27,19 +29,52 @@ impl DocumentView {
                 }))
         };
         // Quiet text tabs, as the sidebar's Library | Outline.
-        ui::text_tabs("inspector-tabs", text::INSPECTOR, theme)
+        let pending = self.pending_decision_count(cx);
+        let names = if pending == 0 {
+            t("Names").to_string()
+        } else {
+            counted("Names · {n}", pending, review_tab_label)
+        };
+        ui::text_tabs("inspector-tabs", t(text::INSPECTOR), theme)
             .flex_shrink_0()
             .mx_4()
             .mt_3()
             .mb_2()
+            .child(tab("inspector-review", names, Inspector::Review))
             .child(tab(
-                "inspector-review",
-                review_tab_label(self.pending_decision_count(cx)),
-                Inspector::Review,
+                "inspector-share",
+                t(text::SHARE).into(),
+                Inspector::Share,
             ))
-            .child(tab("inspector-share", text::SHARE.into(), Inspector::Share))
-            .child(tab("inspector-notes", text::NOTES.into(), Inspector::Notes))
+            .child(tab(
+                "inspector-notes",
+                t(text::NOTES).into(),
+                Inspector::Notes,
+            ))
             .into_any_element()
+    }
+
+    // Scroll the outer pane on focus arrival. The reply editor keeps its
+    // own inner scroll position and its existing single Tab stop.
+    fn share_focus(&self, id: gpui::ElementId, enabled: bool, cx: &App) -> gpui::FocusHandle {
+        self.pii
+            .mapping
+            .share_controls
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_index(0))
+            .clone()
+            .tab_stop(enabled)
+    }
+
+    fn share_control(&self, control: ui::Control, enabled: bool, cx: &App) -> ui::Control {
+        let id = gpui::Element::id(&control).expect("a Share control has an id");
+        let focus = self.share_focus(id, enabled, cx);
+        ui::reveal_focus(
+            control.track_focus(&focus),
+            focus,
+            self.pii.mapping.share_scroll.clone(),
+        )
     }
 
     pub(super) fn share_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -94,6 +129,7 @@ impl DocumentView {
             .child(
                 div()
                     .id("share-body")
+                    .track_scroll(&self.pii.mapping.share_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -102,7 +138,7 @@ impl DocumentView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(section(text::SEND_TO_AN_AI))
+                    .child(section(t(text::SEND_TO_AN_AI)))
                     .child(
                         div()
                             .when(cfg!(test), |v| v.debug_selector(|| "share-status".into()))
@@ -117,10 +153,11 @@ impl DocumentView {
                             theme,
                             copy_enabled,
                         )
+                        .map(|control| self.share_control(control, copy_enabled, cx))
                         .when(cfg!(test), |v| {
                             v.debug_selector(|| "share-copy-for-ai".into())
                         })
-                        .h(px(32.))
+                        .min_h(px(32.))
                         .justify_center()
                         // A short window scrolls the tab; it never squeezes
                         // the button.
@@ -131,7 +168,7 @@ impl DocumentView {
                             },
                         )),
                     )
-                    .child(note(text::ADDS_A_SHORT_NOTE.into()))
+                    .child(note(t(text::ADDS_A_SHORT_NOTE).into()))
                     // Only checked exits: Copy Markdown and Export Markdown
                     // hand the text out as it is, so they stay in the
                     // header's ⋯ menu, the File menu, their shortcuts and
@@ -139,13 +176,18 @@ impl DocumentView {
                     .when(aliases || self.reply.exists(), |v| {
                         v.children(self.reply_section(cx))
                     })
-                    .child(section(text::PROJECT))
+                    .child(section(t(text::PROJECT)))
                     .child(match &link {
                         Some(link) => ui::control("share-project-page", "", theme, true)
+                            .map(|control| self.share_control(control, true, cx))
                             .when(cfg!(test), |v| {
                                 v.debug_selector(|| "share-project-page".into())
                             })
-                            .aria_label(text::open_project(&link.name))
+                            .aria_label(localized(
+                                "Open Project {name}",
+                                &[("name", &link.name)],
+                                || text::open_project(&link.name),
+                            ))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(crate::workspace::TabEvent::Project(
                                     crate::workspace::ProjectEvent::OpenPage,
@@ -158,9 +200,9 @@ impl DocumentView {
                             .child(div().flex_1().truncate().child(link.name.clone()))
                             .into_any_element(),
                         None if !movable => {
-                            note(text::KEPT_WITH_THE_DOCUMENT.into()).into_any_element()
+                            note(t(text::KEPT_WITH_THE_DOCUMENT).into()).into_any_element()
                         }
-                        None => note(text::UNFILED_NAMES_KEPT.into()).into_any_element(),
+                        None => note(t(text::UNFILED_NAMES_KEPT).into()).into_any_element(),
                     })
                     // A row, so the buttons keep their label width like Copy
                     // Markdown instead of stretching into a field. Move to
@@ -191,10 +233,13 @@ impl DocumentView {
                                             .child(
                                                 ui::action_control(
                                                     "share-move-to-project",
-                                                    text::MOVE_TO_PROJECT,
+                                                    t(text::MOVE_TO_PROJECT),
                                                     theme,
                                                     true,
                                                 )
+                                                .map(|control| {
+                                                    self.share_control(control, true, cx)
+                                                })
                                                 .when(cfg!(test), |v| {
                                                     v.debug_selector(|| {
                                                         "share-move-to-project".into()
@@ -217,10 +262,11 @@ impl DocumentView {
                                 .child(
                                     ui::primary_button(
                                         "share-new-project",
-                                        text::MOVE_TO_NEW_PROJECT,
+                                        t(text::MOVE_TO_NEW_PROJECT),
                                         theme,
                                         true,
                                     )
+                                    .map(|control| self.share_control(control, true, cx))
                                     .when(cfg!(test), |v| {
                                         v.debug_selector(|| "share-new-project".into())
                                     })
@@ -255,11 +301,18 @@ impl DocumentView {
         cx: &App,
     ) -> String {
         match step {
-            Some(Step::ReplaceAndCopy(_)) => {
-                text::replace_names_and_copy(self.pending_name_count(cx))
-            }
-            Some(step) => step.label(),
-            None => ui::copy_label(copied && self.copied_for_ai, text::COPY_FOR_AI).into(),
+            Some(Step::ReplaceAndCopy(_)) => counted(
+                "Replace {n} names and copy",
+                self.pending_name_count(cx),
+                text::replace_names_and_copy,
+            ),
+            Some(Step::FindNames) => t("Find names").into(),
+            Some(Step::Review) => t("Review").into(),
+            None => t(ui::copy_label(
+                copied && self.copied_for_ai,
+                text::COPY_FOR_AI,
+            ))
+            .into(),
         }
     }
 
@@ -270,7 +323,11 @@ impl DocumentView {
         // Only possible matches left: a question to answer, not a
         // replacement to apply.
         if self.only_uncertain_left() {
-            return text::decide_first(self.pending_decision_count(cx));
+            return counted(
+                "{n} names still need a decision. Review them first.",
+                self.pending_decision_count(cx),
+                text::decide_first,
+            );
         }
         let pending = self.pii.review.remaining();
         let applied = self.pii.review.applied().len();
@@ -285,7 +342,39 @@ impl DocumentView {
             self.applied_name_count(cx)
         };
         let kept = self.kept_mention_count(cx);
-        share_status(names, pending, applied, kept, left, self.names_searched())
+        let scanned = self.names_searched();
+        if Language::active() == Language::default() {
+            return share_status(names, pending, applied, kept, left, scanned);
+        }
+        if pending > 0 {
+            let key = if names == pending {
+                "{n} names still to replace. Replace them first."
+            } else {
+                "{n} names in {places} places still to replace. Replace them first."
+            };
+            return phrase(key, &[("n", &names), ("places", &pending)]);
+        }
+        if applied == 0 {
+            return t("Nothing is replaced yet.").into();
+        }
+        // A scan and no names left written out are both needed before
+        // describing the copy as using aliases. Keep both warnings otherwise.
+        let mut parts = vec![phrase("{n} names replaced", &[("n", &names)])];
+        if kept > 0 {
+            parts.push(phrase("{n} kept", &[("n", &kept)]));
+        }
+        if left > 0 {
+            parts.push(phrase("{n} names not replaced.", &[("n", &left)]));
+        }
+        if !scanned {
+            parts.push(t("This document hasn't been checked for other names.").into());
+        } else if left == 0 {
+            parts.push(
+                t("Copy for AI uses the aliases. Text shows the real names so you can read.")
+                    .into(),
+            );
+        }
+        parts.join(" · ")
     }
 
     /// The "AI reply" box under Copy for AI: pasting restores at
@@ -305,56 +394,73 @@ impl DocumentView {
                 .text_color(p.header_muted)
                 .child(text)
         };
+        let input = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .pt_3()
+                    .pb_1()
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.header_muted)
+                    .child(t(text::AI_REPLY_HEADING)),
+            )
+            .child(
+                ui::focus_ring("share-reply-box", theme)
+                    .ring_for(&focus)
+                    .aria_label(t(text::AI_REPLY))
+                    .when(cfg!(test), |v| {
+                        v.debug_selector(|| "share-reply-box".into())
+                    })
+                    .key_context("ReplyBox")
+                    .min_h(px(72.))
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.reply_scroll)
+                    .px_2()
+                    .py_1()
+                    .rounded(px(crate::ui::tokens::RADIUS_ROW))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.bg)
+                    .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _, window, cx| this.focus_reply_box(window, cx)))
+                    .child(editor),
+            )
+            .when(!exists, |v| {
+                v.child(muted(t(text::PASTE_THE_AIS_ANSWER).into()))
+            });
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(
-                    div()
-                        .pt_3()
-                        .pb_1()
-                        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(p.header_muted)
-                        .child(text::AI_REPLY_HEADING),
-                )
-                .child(
-                    // The editor tracks its own handle; the box only rings it.
-                    ui::focus_ring("share-reply-box", theme)
-                        .ring_for(&focus)
-                        .aria_label(text::AI_REPLY)
-                        .when(cfg!(test), |v| {
-                            v.debug_selector(|| "share-reply-box".into())
-                        })
-                        .key_context("ReplyBox")
-                        .min_h(px(72.))
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.reply_scroll)
-                        .px_2()
-                        .py_1()
-                        .rounded(px(crate::ui::tokens::RADIUS_ROW))
-                        .border_1()
-                        .border_color(p.border)
-                        .bg(p.bg)
-                        .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
-                        .cursor_text()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.focus_reply_box(window, cx)),
-                        )
-                        .child(editor),
-                )
-                .child(if exists {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap_1()
-                        // An alias left unrecognized needs the user: the
-                        // count reads as a caution, not a footnote.
-                        .child(
-                            muted(self.reply.summary())
+                .child(ui::reveal_focus(
+                    input,
+                    focus,
+                    self.pii.mapping.share_scroll.clone(),
+                ))
+                .when(exists, |v| {
+                    v.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_1()
+                            // An alias left unrecognized needs the user: the
+                            // count reads as a caution, not a footnote.
+                            .child(
+                                muted(localized(
+                                    "{restored} values restored · {unrecognized} unrecognized",
+                                    &[
+                                        ("restored", &self.reply.restored().values),
+                                        ("unrecognized", &self.reply.unrecognised()),
+                                    ],
+                                    || self.reply.summary(),
+                                ))
                                 .when(unresolved > 0, |v| {
                                     v.text_color(
                                         crate::ui::style::markdown_style(self.theme.get())
@@ -364,17 +470,16 @@ impl DocumentView {
                                 .when(cfg!(test), |v| {
                                     v.debug_selector(|| "share-reply-summary".into())
                                 }),
-                        )
-                        .when(!restorable, |v| {
-                            v.child(
-                                muted(text::NOTHING_CAN_BE_RESTORED.into()).when(cfg!(test), |v| {
-                                    v.debug_selector(|| "share-reply-nothing".into())
-                                }),
                             )
-                        })
-                        .into_any_element()
-                } else {
-                    muted(text::PASTE_THE_AIS_ANSWER.into()).into_any_element()
+                            .when(!restorable, |v| {
+                                v.child(
+                                    muted(t(text::NOTHING_CAN_BE_RESTORED).into())
+                                        .when(cfg!(test), |v| {
+                                            v.debug_selector(|| "share-reply-nothing".into())
+                                        }),
+                                )
+                            }),
+                    )
                 })
                 .child(
                     div()
@@ -384,10 +489,12 @@ impl DocumentView {
                         .child(
                             ui::primary_button(
                                 "share-copy-reply",
-                                ui::copy_label(copied, text::COPY_REPLY),
+                                t(ui::copy_label(copied, text::COPY_REPLY)),
                                 theme,
                                 restorable,
                             )
+                            .whitespace_nowrap()
+                            .map(|control| self.share_control(control, restorable, cx))
                             .when(cfg!(test), |v| {
                                 v.debug_selector(|| "share-copy-reply".into())
                             })
@@ -402,10 +509,12 @@ impl DocumentView {
                         .child(
                             ui::primary_button(
                                 "share-open-reply",
-                                text::OPEN_REPLY,
+                                t(text::OPEN_REPLY),
                                 theme,
                                 restorable,
                             )
+                            .whitespace_nowrap()
+                            .map(|control| self.share_control(control, restorable, cx))
                             .when(cfg!(test), |v| {
                                 v.debug_selector(|| "share-open-reply".into())
                             })
@@ -423,10 +532,11 @@ impl DocumentView {
                             v.child(
                                 ui::primary_button(
                                     "share-next-unrecognised",
-                                    text::NEXT_UNRECOGNIZED,
+                                    t(text::NEXT_UNRECOGNIZED),
                                     theme,
                                     true,
                                 )
+                                .map(|control| self.share_control(control, true, cx))
                                 .when(cfg!(test), |v| {
                                     v.debug_selector(|| "share-next-unrecognised".into())
                                 })
@@ -446,12 +556,17 @@ impl DocumentView {
                             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(p.header_muted)
-                            .child(text::SAVED_REPLIES_HEADING),
+                            .child(t(text::SAVED_REPLIES_HEADING)),
                     )
                     .children(self.saved_replies.iter().enumerate().map(|(index, row)| {
                         let id = row.id.clone();
                         let key = format!("share-saved-reply-{index}");
-                        div()
+                        let focus = self.share_focus(
+                            gpui::SharedString::from(key.clone()).into(),
+                            true,
+                            cx,
+                        );
+                        let row = div()
                             .flex()
                             .flex_col()
                             .child(
@@ -461,6 +576,7 @@ impl DocumentView {
                                     theme,
                                     true,
                                 )
+                                .track_focus(&focus)
                                 .when(cfg!(test), move |v| v.debug_selector(move || key.clone()))
                                 .truncate()
                                 .on_click(cx.listener(
@@ -480,7 +596,8 @@ impl DocumentView {
                                     .text_color(p.header_muted)
                                     .truncate()
                                     .child(row.detail.clone()),
-                            )
+                            );
+                        ui::reveal_focus(row, focus, self.pii.mapping.share_scroll.clone())
                     }))
                 })
                 .into_any_element(),
@@ -490,54 +607,72 @@ impl DocumentView {
     /// Hovering a replacement shows what it is; a click opens the mention
     /// bar.
     pub(crate) fn replacement_tip(&self, window: &Window, cx: &App) -> Option<AnyElement> {
-        let annotation = self.editor.read(cx).hovered_annotation()?;
-        // While the popup is open a click moves it; tips would only stack
-        // over it.
-        if self.pii.popup.is_some() {
+        let editor = self.editor.read(cx);
+        let annotation = editor.hovered_annotation()?;
+        let bounds = editor.annotation_bounds(annotation)?;
+        // The last hover can outlive the pointer or window focus.
+        if self.pii.popup.is_some()
+            || !window.is_window_active()
+            || !bounds.contains(&window.mouse_position())
+        {
             return None;
         }
         let review = &self.pii.review;
-        let kept = annotation & KEPT_ID != 0;
-        let (alias, category, applied) = if kept {
-            // A kept original: its entity's name, from the review
-            // or the record taken when it was unticked.
+        let (category, label) = if annotation & KEPT_ID != 0 {
             let Some(Selection::Kept {
                 identity, original, ..
             }) = self.kept_selection((annotation & !KEPT_ID) as usize)
             else {
                 return None;
             };
-            match review.identity(identity) {
-                Some(i) => (i.alias.clone(), i.category, false),
-                None => {
-                    let name = self.pii.mapping.kept_names.get(&original)?;
-                    (name.alias.clone(), name.category, false)
-                }
+            let category = review.identity(identity).map(|i| i.category).or_else(|| {
+                self.pii
+                    .mapping
+                    .kept_names
+                    .get(&original)
+                    .map(|n| n.category)
+            })?;
+            (category, t(text::KEPT_AS_WRITTEN).to_owned())
+        } else if annotation & APPLIED_ID != 0 {
+            let occurrence = review.applied_occurrence(annotation & !APPLIED_ID)?;
+            let identity = review.identity(occurrence.step.identity)?;
+            if editor.text().get(occurrence.range.clone())? != occurrence.step.after.as_ref() {
+                return None;
             }
-        } else {
-            let (identity, applied) = if annotation & APPLIED_ID != 0 {
-                (
-                    review
-                        .applied_occurrence(annotation & !APPLIED_ID)?
-                        .step
-                        .identity,
-                    true,
-                )
+            // For AI already shows the alias. Use this occurrence's current
+            // wording, never a different spelling or a forgotten name.
+            let label = if self.pii.for_ai() {
+                // Only hovering the visible alias may reveal its wording.
+                // A gutter marker can stand for several hidden names.
+                if self.reading_view() != crate::document::ReadingView::ForAi
+                    || window.last_input_was_keyboard()
+                    || editor.is_selecting()
+                    || editor.annotation_is_hidden(annotation)
+                {
+                    return None;
+                }
+                match review.split_wording(occurrence) {
+                    Ok(original) if original.as_ref() != occurrence.step.after.as_ref() => {
+                        phrase("Original: {original}", &[("original", &original)])
+                    }
+                    _ => t("Replaced").to_owned(),
+                }
             } else {
-                let candidate = review.candidate(annotation)?;
-                (
-                    review.occurrence_identity(candidate.variant, &candidate.range)?,
-                    false,
+                localized(
+                    "Replaced with {alias}",
+                    &[("alias", &identity.alias)],
+                    || text::replaced_with(&identity.alias),
                 )
             };
-            let identity = review.identity(identity)?;
-            (identity.alias.clone(), identity.category, applied)
+            (identity.category, label)
+        } else {
+            let candidate = review.candidate(annotation)?;
+            let id = review.occurrence_identity(candidate.variant, &candidate.range)?;
+            (
+                review.identity(id)?.category,
+                t(text::NEEDS_REVIEW).to_owned(),
+            )
         };
-        let bounds = self.editor.read(cx).annotation_bounds(annotation)?;
-        // The editor keeps its last hover when the pointer leaves it.
-        if !bounds.contains(&window.mouse_position()) {
-            return None;
-        }
         let theme = self.theme.get();
         let p = theme.palette();
         Some(
@@ -559,24 +694,18 @@ impl DocumentView {
                             .text_color(p.text)
                             .shadow(crate::ui::tokens::floating_shadow(theme))
                             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
-                            // The state alone (#1432): what the click opens
-                            // tells the rest.
+                            .max_w((window.viewport_size().width - px(16.)).min(px(480.)))
                             .flex()
                             .items_center()
                             .gap(px(6.))
                             .child(
                                 div()
                                     .size(px(7.))
+                                    .flex_shrink_0()
                                     .rounded_full()
                                     .bg(theme.category(category)),
                             )
-                            .child(if kept {
-                                text::KEPT_AS_WRITTEN.to_string()
-                            } else if applied {
-                                text::replaced_with(&alias)
-                            } else {
-                                text::NEEDS_REVIEW.to_string()
-                            }),
+                            .child(div().min_w_0().text_ellipsis().child(label)),
                         cx,
                     )),
             )

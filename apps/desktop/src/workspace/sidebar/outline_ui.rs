@@ -48,11 +48,16 @@ impl Workspace {
                 .mx_4()
                 .mb_2()
                 .child(
-                    ui::text_tab(text::LIBRARY, text::LIBRARY, !outline, theme)
-                        .on_click(cx.listener(choose(false))),
+                    ui::text_tab(
+                        text::LIBRARY,
+                        crate::i18n::t(text::LIBRARY),
+                        !outline,
+                        theme,
+                    )
+                    .on_click(cx.listener(choose(false))),
                 )
                 .child(
-                    ui::text_tab(text::OUTLINE, text::OUTLINE, outline, theme)
+                    ui::text_tab(text::OUTLINE, crate::i18n::t(text::OUTLINE), outline, theme)
                         .on_click(cx.listener(choose(true))),
                 )
                 .into_any_element(),
@@ -81,7 +86,7 @@ impl Workspace {
         let list = div()
             .id("sidebar-outline")
             .role(gpui::Role::Tree)
-            .aria_label(text::OUTLINE)
+            .aria_label(crate::i18n::t(text::OUTLINE))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -98,7 +103,7 @@ impl Workspace {
                         .py_1()
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
                         .text_color(p.header_muted)
-                        .child(text::NO_HEADINGS),
+                        .child(crate::i18n::t(text::NO_HEADINGS)),
                 )
                 .into_any_element();
         }

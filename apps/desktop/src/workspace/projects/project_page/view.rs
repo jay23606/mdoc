@@ -2,6 +2,7 @@
 //! segments, with the ⋯ menu. It reads the owner's methods, never the Vault.
 
 use super::state::{Place, Segment, project_counts};
+use crate::i18n::{localized, t};
 use crate::workspace::object_menu::MenuOf;
 use crate::workspace::projects::text;
 use crate::workspace::{
@@ -72,14 +73,14 @@ impl Workspace {
             MenuItem::new(
                 "project-action-rename",
                 Icon::Pencil,
-                text::RENAME,
+                t(text::RENAME),
                 0,
                 act(|this, id, window, cx| this.show_project_page(&id, Place::Rename, window, cx)),
             ),
             MenuItem::new(
                 "project-action-categories",
                 Icon::Tags,
-                text::CATEGORIES_TO_DETECT,
+                t(text::CATEGORIES_TO_DETECT),
                 0,
                 act(|this, id, window, cx| {
                     this.show_project_page(&id, Place::Categories, window, cx)
@@ -89,7 +90,7 @@ impl Workspace {
             MenuItem::new(
                 "project-action-export",
                 Icon::Share,
-                text::EXPORT_PROJECT,
+                t(text::EXPORT_PROJECT),
                 1,
                 act(Self::export_project),
             ),
@@ -98,7 +99,7 @@ impl Workspace {
                 MenuItem::new(
                     "project-action-remove-sample",
                     Icon::Trash,
-                    crate::workspace::sample::REMOVE,
+                    t(crate::workspace::sample::REMOVE),
                     9,
                     act(Self::remove_sample),
                 )
@@ -106,7 +107,7 @@ impl Workspace {
                 MenuItem::new(
                     "project-action-delete",
                     Icon::Trash,
-                    text::DELETE_PROJECT,
+                    t(text::DELETE_PROJECT),
                     9,
                     act(Self::delete_project),
                 )
@@ -147,7 +148,7 @@ impl Workspace {
                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY)),
             self.window.title.armed.clone(),
         )
-        .child(text::PROJECT)
+        .child(t(text::PROJECT))
         .child(div().flex_1())
         .children(
             ui::notice_bell(&self.window.title, theme).map(|bell| ui::no_drag(div().child(bell))),
@@ -282,7 +283,7 @@ impl Workspace {
         let segments = div()
             .id("project-segments")
             .role(gpui::Role::TabList)
-            .aria_label(text::PROJECT_VIEW)
+            .aria_label(t(text::PROJECT_VIEW))
             .flex()
             .items_center()
             .gap_1()
@@ -296,7 +297,7 @@ impl Workspace {
                     .map(|segment| {
                         let p = self.window.theme.get().pdf_style();
                         let selected = page.segment == segment;
-                        self.page_control(segment.control(), segment.label(), cx)
+                        self.page_control(segment.control(), t(segment.label()), cx)
                             .role(gpui::Role::Tab)
                             .aria_selected(selected)
                             .px_3()
@@ -375,7 +376,11 @@ impl Workspace {
                 .into_any_element(),
             None => self
                 .page_control("project-page-rename", project.name.clone(), cx)
-                .aria_label(text::rename(&project.name))
+                .aria_label(localized(
+                    "Rename {name}",
+                    &[("name", &project.name)],
+                    || text::rename(&project.name),
+                ))
                 // Its width is its name's: focus rings the name, not the row.
                 .flex_shrink(1.)
                 .min_w_0()
@@ -404,7 +409,7 @@ impl Workspace {
                     .when(!renaming, |v| v.child(div().flex_1()))
                     .children(self.project_ask_button(&project.id, cx))
                     .child(
-                        self.page_control("project-page-add-document", text::ADD_DOCUMENT, cx)
+                        self.page_control("project-page-add-document", t(text::ADD_DOCUMENT), cx)
                             .flex_shrink_0()
                             .border_1()
                             .border_color(p.border)
@@ -415,7 +420,11 @@ impl Workspace {
                     .child(
                         self.page_more(
                             "project-page-menu",
-                            text::actions_for(&project.name),
+                            localized(
+                                "Actions for Project {name}",
+                                &[("name", &project.name)],
+                                || text::actions_for(&project.name),
+                            ),
                             MenuOf::Project(menu),
                             None,
                             cx,
@@ -467,7 +476,7 @@ impl Workspace {
         div()
             .id("project-layout")
             .role(gpui::Role::TabList)
-            .aria_label(text::DOCUMENTS_VIEW)
+            .aria_label(t(text::DOCUMENTS_VIEW))
             .flex()
             .items_center()
             .gap_1()
@@ -477,13 +486,13 @@ impl Workspace {
             .border_color(p.border)
             .child(button(
                 "project-layout-grid",
-                text::GRID_VIEW,
+                t(text::GRID_VIEW),
                 ui::Icon::LayoutGrid,
                 false,
             ))
             .child(button(
                 "project-layout-list",
-                text::LIST_VIEW,
+                t(text::LIST_VIEW),
                 ui::Icon::List,
                 true,
             ))
@@ -505,7 +514,7 @@ impl Workspace {
                 .when(cfg!(test), |v| {
                     v.debug_selector(|| "project-documents".into())
                 })
-                .child(empty_line(text::NO_DOCUMENTS, p))
+                .child(empty_line(t(text::NO_DOCUMENTS), p))
                 .into_any_element();
         }
         let now = crate::workspace::home::now();
@@ -650,7 +659,9 @@ impl Workspace {
         let more = self
             .page_more(
                 format!("project-document-menu-{index}"),
-                text::actions_for_document(&title),
+                localized("Actions for “{title}”", &[("title", &title)], || {
+                    text::actions_for_document(&title)
+                }),
                 of.clone(),
                 Some(row.clone()),
                 cx,
@@ -739,7 +750,7 @@ impl Workspace {
             .flex_col()
             .gap_1();
         if replies.is_empty() {
-            list = list.child(empty_line(text::NO_REPLIES, p));
+            list = list.child(empty_line(t(text::NO_REPLIES), p));
         }
         for (index, reply) in replies.iter().enumerate() {
             let detail = crate::workspace::replies::reply_detail(
@@ -783,7 +794,11 @@ impl Workspace {
                     .child(
                         self.page_more(
                             format!("project-reply-menu-{index}"),
-                            text::actions_for_reply(&reply.title),
+                            localized(
+                                "Actions for the reply “{title}”",
+                                &[("title", &reply.title)],
+                                || text::actions_for_reply(&reply.title),
+                            ),
                             MenuOf::Reply(reply.id.clone()),
                             Some(row),
                             cx,
@@ -861,7 +876,7 @@ impl Workspace {
                     page.scroll.clone(),
                 ))
                 .child(
-                    self.page_control("project-page-add", text::ADD_A_NAME, cx)
+                    self.page_control("project-page-add", t(text::ADD_A_NAME), cx)
                         .on_click(cx.listener(|this, _, _, cx| this.add_page_name(cx))),
                 ),
         );
@@ -870,12 +885,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section(text::CATEGORIES_TO_DETECT))
+            .child(section(t(text::CATEGORIES_TO_DETECT)))
             .child(
                 div()
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
-                    .child(text::CATEGORIES_NOTE),
+                    .child(t(text::CATEGORIES_NOTE)),
             )
             .child(
                 div().flex().flex_wrap().gap_2().children(
@@ -895,7 +910,7 @@ impl Workspace {
                                     "",
                                     cx,
                                 ),
-                                category.detection_label(),
+                                t(category.detection_label()),
                                 theme.category(category),
                                 on,
                                 theme,
@@ -928,12 +943,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section(text::ALWAYS_AND_NEVER))
+            .child(section(t(text::ALWAYS_AND_NEVER)))
             .child(
                 div()
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
-                    .child(text::LISTS_NOTE),
+                    .child(t(text::LISTS_NOTE)),
             );
         // Each list's wordings, with the category of an Always one.
         type Entries = Vec<(String, Option<&'static str>)>;
@@ -944,7 +959,7 @@ impl Workspace {
                     .lists
                     .always
                     .iter()
-                    .map(|e| (e.wording.clone(), Some(e.category().label())))
+                    .map(|e| (e.wording.clone(), Some(t(e.category().label()))))
                     .collect(),
             ),
             (
@@ -965,9 +980,9 @@ impl Workspace {
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                     .text_color(p.header_muted)
                     .child(if always {
-                        text::ALWAYS_REPLACE
+                        t(text::ALWAYS_REPLACE)
                     } else {
-                        text::NEVER_REPLACE
+                        t(text::NEVER_REPLACE)
                     }),
             );
             if entries.is_empty() {
@@ -976,9 +991,9 @@ impl Workspace {
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                         .text_color(p.header_muted)
                         .child(if always {
-                            text::NO_ALWAYS
+                            t(text::NO_ALWAYS)
                         } else {
-                            text::NO_NEVER
+                            t(text::NO_NEVER)
                         }),
                 );
             }
@@ -999,8 +1014,12 @@ impl Workspace {
                                 .child(label)
                         }))
                         .child(
-                            self.page_control(SharedString::from(control), text::REMOVE, cx)
-                                .aria_label(text::remove_named(&wording))
+                            self.page_control(SharedString::from(control), t(text::REMOVE), cx)
+                                .aria_label(localized(
+                                    "Remove “{wording}”",
+                                    &[("wording", &wording)],
+                                    || text::remove_named(&wording),
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_project_list_entry(&id, always, &remove, cx)
                                 })),

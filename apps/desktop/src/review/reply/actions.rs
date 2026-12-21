@@ -18,8 +18,8 @@ impl DocumentView {
         let text = self.reply.text().to_owned();
         let scroll = self.reply_scroll.clone();
         let editor = cx.new(|cx| {
-            let mut editor = mdoc_editor::EditorState::new(window, cx)
-                .with_placeholder(text::PASTE_THE_AIS_REPLY);
+            let mut editor = crate::document::new_editor(window, cx)
+                .with_placeholder_fn(|| crate::i18n::t(text::PASTE_THE_AIS_REPLY));
             editor.set_plain_text(true);
             editor.set_autoscroll(scroll);
             editor.set_text(text, cx);

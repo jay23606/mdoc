@@ -5,6 +5,7 @@ use super::{
     Category, CloseSettings, CommitNumber, Event, NextCategory, NextSettingsField, Panel,
     PreviousCategory, PreviousSettingsField, text,
 };
+use crate::i18n::t;
 use crate::{
     app::updater,
     document::{ExportMarkdown, Save},
@@ -36,6 +37,7 @@ pub(super) fn quiet_control(
     enabled: bool,
 ) -> ui::Control {
     ui::control(id, label, theme, enabled)
+        .whitespace_nowrap()
         .tab_index(0)
         .tab_stop(enabled)
         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
@@ -61,6 +63,14 @@ const SENSITIVITY: [(&str, f32); 3] = [
 ];
 /// A group card's corners.
 const GROUP_RADIUS: f32 = 10.;
+
+// Some built-in labels, such as model titles, are assembled at runtime.
+pub(super) fn display_label(label: impl Into<gpui::SharedString>) -> gpui::SharedString {
+    let label = label.into();
+    crate::i18n::translation(&label)
+        .map(Into::into)
+        .unwrap_or(label)
+}
 
 impl Panel {
     pub(super) fn reveal(
@@ -99,7 +109,7 @@ impl Panel {
         let id = id.into();
         self.reveal(
             id.clone(),
-            ui::action_control(id, label, theme, enabled),
+            ui::action_control(id, display_label(label), theme, enabled),
             enabled,
             cx,
         )
@@ -116,7 +126,7 @@ impl Panel {
         let id = id.into();
         self.reveal(
             id.clone(),
-            quiet_control(id, label, theme, enabled),
+            quiet_control(id, display_label(label), theme, enabled),
             enabled,
             cx,
         )
@@ -136,10 +146,10 @@ impl Panel {
                 Some(ui::Icon::Refresh),
             ),
             Install::Idle if state.check == Check::Checking => {
-                (text::CHECKING_FOR_UPDATES.to_string(), None)
+                (t(text::CHECKING_FOR_UPDATES).to_string(), None)
             }
             Install::Idle if state.check == Check::Failed => {
-                (text::CHECK_FAILED.to_string(), Some(ui::Icon::Refresh))
+                (t(text::CHECK_FAILED).to_string(), Some(ui::Icon::Refresh))
             }
             Install::Idle => match &state.available {
                 Some(update) => (
@@ -171,8 +181,8 @@ impl Panel {
         };
         let recheck = match (&state.install, state.check) {
             (Install::Idle, _) => None,
-            (_, Check::Checking) => Some(text::CHECKING_FOR_UPDATES),
-            (_, Check::Failed) => Some(text::CHECK_FAILED),
+            (_, Check::Checking) => Some(t(text::CHECKING_FOR_UPDATES)),
+            (_, Check::Failed) => Some(t(text::CHECK_FAILED)),
             _ => None,
         };
         let label = ui::live_text("updates-status", spoken)
@@ -345,11 +355,11 @@ impl Panel {
             .flex()
             .flex_col()
             .child(self.setting_row(
-                text::AUTOMATIC_UPDATES,
-                text::AUTOMATIC_UPDATES_DESCRIPTION,
+                t(text::AUTOMATIC_UPDATES),
+                t(text::AUTOMATIC_UPDATES_DESCRIPTION),
                 self.switch(
                     "updates-automatic",
-                    text::CHECK_WHEN_MDOC_STARTS,
+                    t(text::CHECK_WHEN_MDOC_STARTS),
                     updates.check_automatically,
                     true,
                     |p| p.updates.check_automatically = !p.updates.check_automatically,
@@ -368,19 +378,19 @@ impl Panel {
                     .border_color(p.border)
                     .child(status)
                     .children(progress)
-                    .children(blocked.map(|why| detail(why.to_owned())))
+                    .children(blocked.map(|why| detail(t(why).to_owned())))
                     .children(notes.filter(|n| !n.is_empty()).map(detail)),
             )
             .child(self.setting_row(
-                text::INCLUDE_PRERELEASES,
+                t(text::INCLUDE_PRERELEASES),
                 if prerelease_build {
-                    text::PRERELEASE_BUILD
+                    t(text::PRERELEASE_BUILD)
                 } else {
-                    text::PRERELEASES_DESCRIPTION
+                    t(text::PRERELEASES_DESCRIPTION)
                 },
                 self.switch(
                     "updates-prereleases",
-                    text::INCLUDE_PRERELEASES,
+                    t(text::INCLUDE_PRERELEASES),
                     updates.include_prereleases || prerelease_build,
                     !prerelease_build,
                     |p| p.updates.include_prereleases = !p.updates.include_prereleases,
@@ -393,9 +403,9 @@ impl Panel {
     }
 
     fn appearance_section(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        self.setting_row(
-            text::APPEARANCE,
-            text::APPEARANCE_DESCRIPTION,
+        Self::setting_line(
+            t(text::APPEARANCE),
+            t(text::APPEARANCE_DESCRIPTION),
             div()
                 .map(|v| {
                     #[cfg(all(
@@ -420,13 +430,17 @@ impl Panel {
                 })
                 .id("settings-theme")
                 .role(gpui::Role::RadioGroup)
-                .aria_label(text::THEME)
+                .aria_label(t(text::THEME))
                 .map(|v| ui::segmented_track(v, theme))
                 .children(
                     [
-                        (ThemeChoice::System, text::SYSTEM, "settings-theme-system"),
-                        (ThemeChoice::Light, text::LIGHT, "settings-theme-light"),
-                        (ThemeChoice::Dark, text::DARK, "settings-theme-dark"),
+                        (
+                            ThemeChoice::System,
+                            t(text::SYSTEM),
+                            "settings-theme-system",
+                        ),
+                        (ThemeChoice::Light, t(text::LIGHT), "settings-theme-light"),
+                        (ThemeChoice::Dark, t(text::DARK), "settings-theme-dark"),
                     ]
                     .into_iter()
                     .map(|(choice, label, id)| {
@@ -450,6 +464,7 @@ impl Panel {
                 ),
             theme,
         )
+        .flex_wrap()
     }
 
     /// Whether rows continue above and below the page's viewport, from its
@@ -491,7 +506,7 @@ impl Panel {
                         .px(px(14.))
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(label),
+                        .child(t(label)),
                 )
             })
             .child(
@@ -521,6 +536,17 @@ impl Panel {
         control: impl IntoElement,
         theme: Theme,
     ) -> AnyElement {
+        Self::setting_line(title, description, control, theme).into_any_element()
+    }
+
+    // The two segmented choices can wrap onto their own line. Give the
+    // explanation enough space to read before trying to fit both across.
+    fn setting_line(
+        title: &'static str,
+        description: impl Into<gpui::SharedString>,
+        control: impl IntoElement,
+        theme: Theme,
+    ) -> gpui::Div {
         div()
             .flex()
             .items_center()
@@ -531,6 +557,7 @@ impl Panel {
             .child(
                 div()
                     .flex_1()
+                    .flex_basis(px(200.))
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -548,7 +575,6 @@ impl Panel {
                     ),
             )
             .child(div().flex_shrink_0().child(control))
-            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -600,7 +626,17 @@ impl Panel {
         cx: &App,
     ) -> ui::Control {
         let id = id.into();
-        let segment = ui::focus_ring(id.clone(), theme)
+        let segment = Self::radio(id.clone(), label, selected, theme);
+        self.reveal(id, segment, true, cx)
+    }
+
+    pub(super) fn radio(
+        id: gpui::ElementId,
+        label: impl Into<gpui::SharedString>,
+        selected: bool,
+        theme: Theme,
+    ) -> ui::Control {
+        let segment = ui::focus_ring(id, theme)
             .role(gpui::Role::RadioButton)
             .aria_label(label)
             .aria_toggled(selected.into())
@@ -608,7 +644,7 @@ impl Panel {
             .tab_index(0)
             .tab_stop(true)
             .flex_shrink_0();
-        self.reveal(id, ui::segment_look(segment, selected, theme), true, cx)
+        ui::segment_look(segment, selected, theme)
     }
 
     fn spelling_section(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -662,9 +698,9 @@ impl Panel {
             ),
         ] {
             rows = rows.child(self.setting_row(
-                title,
-                description,
-                self.switch(id, title, on, enabled, flip, theme, cx),
+                t(title),
+                t(description),
+                self.switch(id, t(title), on, enabled, flip, theme, cx),
                 theme,
             ));
         }
@@ -687,19 +723,19 @@ impl Panel {
             .child(
                 div()
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_BODY))
-                    .child(text::CATEGORIES_TO_DETECT),
+                    .child(t(text::CATEGORIES_TO_DETECT)),
             )
             .child(
                 div()
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                     .text_color(p.header_muted)
-                    .child(text::CATEGORIES_TO_DETECT_DESCRIPTION),
+                    .child(t(text::CATEGORIES_TO_DETECT_DESCRIPTION)),
             )
             .child(
                 div()
                     .id("settings-detect-chips")
                     .role(gpui::Role::Group)
-                    .aria_label(text::CATEGORIES_TO_DETECT)
+                    .aria_label(t(text::CATEGORIES_TO_DETECT))
                     .flex()
                     .flex_wrap()
                     .gap_2()
@@ -714,7 +750,7 @@ impl Panel {
                                 true,
                                 cx,
                             ),
-                            category.detection_label(),
+                            t(category.detection_label()),
                             theme.category(category),
                             on,
                             theme,
@@ -732,19 +768,19 @@ impl Panel {
     fn interface_size_row(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         use mdoc_store::settings::InterfaceSize;
         let current = self.draft.general.interface_size;
-        self.setting_row(
-            text::INTERFACE_SIZE,
-            text::INTERFACE_SIZE_DESCRIPTION,
+        Self::setting_line(
+            t(text::INTERFACE_SIZE),
+            t(text::INTERFACE_SIZE_DESCRIPTION),
             div()
                 .id("settings-interface-size")
                 .role(gpui::Role::RadioGroup)
-                .aria_label(text::INTERFACE_SIZE)
+                .aria_label(t(text::INTERFACE_SIZE))
                 .map(|v| ui::segmented_track(v, theme))
                 .children(
                     [
-                        (InterfaceSize::Small, text::SIZE_SMALL),
-                        (InterfaceSize::Default, text::SIZE_DEFAULT),
-                        (InterfaceSize::Large, text::SIZE_LARGE),
+                        (InterfaceSize::Small, t(text::SIZE_SMALL)),
+                        (InterfaceSize::Default, t(text::SIZE_DEFAULT)),
+                        (InterfaceSize::Large, t(text::SIZE_LARGE)),
                     ]
                     .into_iter()
                     .enumerate()
@@ -762,6 +798,8 @@ impl Panel {
                 ),
             theme,
         )
+        .flex_wrap()
+        .into_any_element()
     }
 
     /// Detection's threshold as three steps (#1430): fewer matches is a
@@ -769,18 +807,19 @@ impl Panel {
     fn sensitivity_row(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let current = self.draft.pseudonymization.threshold;
         self.setting_row(
-            text::DETECTION_SENSITIVITY,
-            text::SENSITIVITY_DESCRIPTION,
+            t(text::DETECTION_SENSITIVITY),
+            t(text::SENSITIVITY_DESCRIPTION),
             div()
                 .id("settings-sensitivity")
                 .role(gpui::Role::RadioGroup)
-                .aria_label(text::DETECTION_SENSITIVITY)
+                .aria_label(t(text::DETECTION_SENSITIVITY))
                 .map(|v| ui::segmented_track(v, theme))
                 .children(
                     SENSITIVITY
                         .into_iter()
                         .enumerate()
                         .map(|(i, (label, value))| {
+                            let label = t(label);
                             self.segment(
                                 ("sensitivity", i),
                                 label,
@@ -804,8 +843,8 @@ impl Panel {
     fn confidence_row(&self, theme: Theme, cx: &App) -> AnyElement {
         let (id, title, description, input) = (
             "settings-confidence-field",
-            text::MINIMUM_CONFIDENCE,
-            text::CONFIDENCE_DESCRIPTION,
+            t(text::MINIMUM_CONFIDENCE),
+            t(text::CONFIDENCE_DESCRIPTION),
             &self.confidence,
         );
         div()
@@ -829,11 +868,11 @@ impl Panel {
                     theme,
                 ),
             )
-            .children(self.number_error.clone().map(|error| {
+            .children(self.number_error.map(|error| {
                 div()
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                     .text_color(theme.palette().review)
-                    .child(error)
+                    .child(t(error))
             }))
             .into_any_element()
     }
@@ -857,26 +896,26 @@ impl Panel {
         for (id, title, description, url) in [
             (
                 "about-help",
-                text::HELP,
-                text::HELP_DESCRIPTION,
+                t(text::HELP),
+                t(text::HELP_DESCRIPTION),
                 crate::commands::menus::HELP_URL,
             ),
             (
                 "about-website",
-                text::WEBSITE,
-                text::WEBSITE_DESCRIPTION,
+                t(text::WEBSITE),
+                t(text::WEBSITE_DESCRIPTION),
                 "https://github.com/lawkitt/mdoc",
             ),
             (
                 "about-issue",
-                text::REPORT_ISSUE,
-                text::REPORT_ISSUE_DESCRIPTION,
+                t(text::REPORT_ISSUE),
+                t(text::REPORT_ISSUE_DESCRIPTION),
                 "https://github.com/lawkitt/mdoc/issues/new",
             ),
             (
                 "about-licence",
-                text::APP_LICENSE,
-                text::APP_LICENSE_DESCRIPTION,
+                t(text::APP_LICENSE),
+                t(text::APP_LICENSE_DESCRIPTION),
                 "https://github.com/lawkitt/mdoc/blob/main/LICENSE",
             ),
         ] {
@@ -896,15 +935,15 @@ impl Panel {
                 .py_3()
                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                 .text_color(theme.pdf_style().header_muted)
-                .child(text::PRIVACY_NOTE),
+                .child(t(text::PRIVACY_NOTE)),
         )
         .into_any_element()
     }
 
     fn reset_row(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         self.setting_row(
-            text::RESET,
-            text::RESET_DESCRIPTION,
+            t(text::RESET),
+            t(text::RESET_DESCRIPTION),
             self.scrolled_quiet("reset-settings", text::RESET, theme, true, cx)
                 .when(cfg!(test), |v| v.debug_selector(|| "reset-settings".into()))
                 .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
@@ -925,13 +964,14 @@ impl Panel {
             Category::General => {
                 let mut look = vec![
                     self.appearance_section(theme, cx).into_any_element(),
+                    self.language_row(theme, cx),
                     self.interface_size_row(theme, cx),
                     self.setting_row(
-                        text::SERIF_TEXT,
-                        text::SERIF_TEXT_DETAIL,
+                        t(text::SERIF_TEXT),
+                        t(text::SERIF_TEXT_DETAIL),
                         self.switch(
                             "general-serif-text",
-                            text::SERIF_TEXT,
+                            t(text::SERIF_TEXT),
                             self.draft.general.serif_text,
                             true,
                             |p| p.general.serif_text = !p.general.serif_text,
@@ -943,11 +983,11 @@ impl Panel {
                 ];
                 if cfg!(target_os = "macos") {
                     look.push(self.setting_row(
-                        text::OPAQUE_WINDOW,
-                        text::OPAQUE_WINDOW_DETAIL,
+                        t(text::OPAQUE_WINDOW),
+                        t(text::OPAQUE_WINDOW_DETAIL),
                         self.switch(
                             "general-opaque-window",
-                            text::OPAQUE_WINDOW,
+                            t(text::OPAQUE_WINDOW),
                             self.draft.general.opaque_window,
                             true,
                             |p| p.general.opaque_window = !p.general.opaque_window,
@@ -961,11 +1001,11 @@ impl Panel {
                 // MacOS; Windows only while the preview is on (its tray).
                 if crate::shelf::tray::setting_shown(self.draft.ai_connector.preview) {
                     app.push(self.setting_row(
-                        crate::shelf::tray::SETTING,
-                        text::KEEP_RUNNING,
+                        t(crate::shelf::tray::SETTING),
+                        t(text::KEEP_RUNNING),
                         self.switch(
                             "general-menu-bar",
-                            crate::shelf::tray::SETTING,
+                            t(crate::shelf::tray::SETTING),
                             self.draft.general.menu_bar,
                             true,
                             |p| p.general.menu_bar = !p.general.menu_bar,
@@ -977,13 +1017,13 @@ impl Panel {
                 }
                 app.push(
                     self.setting_row(
-                        text::KEYBOARD_SHORTCUTS,
-                        text::KEYBOARD_SHORTCUTS_DESCRIPTION,
+                        t(text::KEYBOARD_SHORTCUTS),
+                        t(text::KEYBOARD_SHORTCUTS_DESCRIPTION),
                         self.scrolled_quiet("settings-shortcuts", text::SHOW, theme, true, cx)
                             .when(cfg!(test), |v| {
                                 v.debug_selector(|| "settings-shortcuts".into())
                             })
-                            .aria_label(text::KEYBOARD_SHORTCUTS)
+                            .aria_label(t(text::KEYBOARD_SHORTCUTS))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Shortcuts))),
                         theme,
                     ),
@@ -1007,14 +1047,14 @@ impl Panel {
                     .child(self.group(None, [self.reset_row(theme, cx)], theme))
             }
             Category::Detection => div()
-                .child(note(text::DETECTION_NOTE.into()))
+                .child(note(t(text::DETECTION_NOTE).into()))
                 .child(
                     self.group_with(
                         Some(text::GROUP_MODEL),
                         [div()
                             .id("pii-models")
                             .role(gpui::Role::RadioGroup)
-                            .aria_label(text::PSEUDONYMIZATION)
+                            .aria_label(t(text::PSEUDONYMIZATION))
                             .children(
                                 PiiModel::ALL
                                     .into_iter()
@@ -1033,10 +1073,10 @@ impl Panel {
                         None,
                         [
                             self.setting_row(
-                                text::COMPARE_PSEUDONYMIZATION,
-                                text::COMPARE_DESCRIPTION,
+                                t(text::COMPARE_PSEUDONYMIZATION),
+                                t(text::COMPARE_DESCRIPTION),
                                 self.scrolled_quiet("compare-pii", text::COMPARE, theme, true, cx)
-                                    .aria_label(text::COMPARE_PSEUDONYMIZATION)
+                                    .aria_label(t(text::COMPARE_PSEUDONYMIZATION))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(Event::Compare(Model::Pii(PiiModel::Fp16)))
                                     })),
@@ -1048,14 +1088,14 @@ impl Panel {
                     ),
                 ),
             Category::Recognition => div()
-                .child(note(text::RECOGNITION_NOTE.into()))
+                .child(note(t(text::RECOGNITION_NOTE).into()))
                 .child(
                     self.group_with(
                         Some(text::GROUP_MODEL),
                         [div()
                             .id("ocr-models")
                             .role(gpui::Role::RadioGroup)
-                            .aria_label(text::TEXT_RECOGNITION)
+                            .aria_label(t(text::TEXT_RECOGNITION))
                             .children(
                                 OcrModel::ALL
                                     .into_iter()
@@ -1071,12 +1111,12 @@ impl Panel {
                         Some(text::GROUP_QUALITY),
                         [
                             self.setting_row(
-                                text::RESOLUTION,
-                                text::RESOLUTION_DESCRIPTION,
+                                t(text::RESOLUTION),
+                                t(text::RESOLUTION_DESCRIPTION),
                                 div()
                                     .id("settings-dpi")
                                     .role(gpui::Role::RadioGroup)
-                                    .aria_label(text::RESOLUTION)
+                                    .aria_label(t(text::RESOLUTION))
                                     .map(|v| ui::segmented_track(v, theme))
                                     .children([150, 200, 300].map(|dpi| {
                                         self.segment(
@@ -1108,10 +1148,10 @@ impl Panel {
                         None,
                         [
                             self.setting_row(
-                                text::COMPARE_TEXT_RECOGNITION,
-                                text::COMPARE_DESCRIPTION,
+                                t(text::COMPARE_TEXT_RECOGNITION),
+                                t(text::COMPARE_DESCRIPTION),
                                 self.scrolled_quiet("compare-ocr", text::COMPARE, theme, true, cx)
-                                    .aria_label(text::COMPARE_TEXT_RECOGNITION)
+                                    .aria_label(t(text::COMPARE_TEXT_RECOGNITION))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(Event::Compare(Model::Ocr(OcrModel::Cyrillic)))
                                     })),
@@ -1146,7 +1186,7 @@ impl Panel {
         div()
             .id("settings-categories")
             .role(gpui::Role::TabList)
-            .aria_label(text::SETTINGS_CATEGORIES)
+            .aria_label(t(text::SETTINGS_CATEGORIES))
             .aria_orientation(gpui::accesskit::Orientation::Vertical)
             .flex()
             .flex_col()
@@ -1155,7 +1195,7 @@ impl Panel {
                 let selected = category == self.category;
                 ui::focus_ring(("settings-category", category as usize), theme)
                     .role(gpui::Role::Tab)
-                    .aria_label(category.label())
+                    .aria_label(t(category.label()))
                     .aria_selected(selected)
                     .key_context("SettingsCategories UiControl")
                     .tab_stop(selected)
@@ -1164,7 +1204,7 @@ impl Panel {
                         v.debug_selector(move || format!("settings-category-{}", category.label()))
                     })
                     .map(|v| ui::list_row(v, selected, theme))
-                    .child(category.label())
+                    .child(div().min_w_0().child(t(category.label())))
                     .on_action(cx.listener(|this, _: &NextCategory, window, cx| {
                         this.step_category(false, window, cx);
                         cx.stop_propagation();
@@ -1184,14 +1224,14 @@ impl Panel {
         ui::focus_ring("settings-back", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "settings-back".into()))
             .role(gpui::Role::Button)
-            .aria_label(text::BACK)
+            .aria_label(t(text::BACK))
             .key_context("UiControl")
             .tab_index(0)
             .map(|v| ui::list_row(v, false, theme))
             .gap_2()
             .text_color(theme.sidebar_palette().header_muted)
             .child(div().w(px(crate::ui::tokens::ICON)).child("‹"))
-            .child(text::BACK)
+            .child(t(text::BACK))
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
     }
 
@@ -1219,7 +1259,7 @@ impl Panel {
                     .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.header_fg)
-                    .child(text::SETTINGS),
+                    .child(t(text::SETTINGS)),
             )
             .child(self.category_list(theme, cx))
             .into_any_element()
@@ -1285,7 +1325,7 @@ impl Panel {
             .pb(px(16.))
             .when(self.dictionary.is_some(), |v| {
                 v.child(
-                    quiet_control("close-dictionary", text::BACK_TO_SPELLING, theme, true)
+                    quiet_control("close-dictionary", t(text::BACK_TO_SPELLING), theme, true)
                         .when(cfg!(test), |v| {
                             v.debug_selector(|| "close-dictionary".into())
                         })
@@ -1299,9 +1339,9 @@ impl Panel {
                     .text_size(crate::ui::tokens::text(PAGE_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(if self.dictionary.is_some() {
-                        text::YOUR_DICTIONARY
+                        t(text::YOUR_DICTIONARY)
                     } else {
-                        self.category.label()
+                        t(self.category.label())
                     }),
             );
         let column = div()
@@ -1326,7 +1366,7 @@ impl Panel {
                     .filter(|_| {
                         matches!(self.category, Category::Detection | Category::Recognition)
                     }),
-                |v, work| v.child(ui::activity("model-work-activity", work, theme).pt_3()),
+                |v, work| v.child(ui::activity("model-work-activity", t(work), theme).pt_3()),
             );
         // Only the first layout knows where Updates starts at this text size.
         if let Some(anchor) = self.updates_anchor.take() {
@@ -1373,7 +1413,7 @@ impl Panel {
         let content = div()
             .id("settings-content")
             .role(gpui::Role::TabPanel)
-            .aria_label(self.category.label())
+            .aria_label(t(self.category.label()))
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -1392,7 +1432,7 @@ impl Panel {
                             .py_2()
                             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                             .text_color(theme.palette().review)
-                            .child(e),
+                            .child(crate::i18n::translation(&e).map(str::to_owned).unwrap_or(e)),
                     ),
                 )
             });
@@ -1400,7 +1440,7 @@ impl Panel {
             .id("settings-page")
             .when(cfg!(test), |v| v.debug_selector(|| "settings-page".into()))
             .role(gpui::Role::Group)
-            .aria_label(text::SETTINGS)
+            .aria_label(t(text::SETTINGS))
             .key_context("ModelSettings UiPanel")
             .track_focus(&self.focus)
             .tab_group()

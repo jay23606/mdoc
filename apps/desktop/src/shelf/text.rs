@@ -2,6 +2,7 @@
 //! Clipboard section, the footer, the first-close note and the tray's menu,
 //! each a constant or a function, with their counts and plurals worded here.
 use super::{ClipboardRestore, Readiness, ShelfDocument};
+use crate::i18n::{localized, phrase, t};
 use mdoc_pii::Category;
 use std::{fmt::Display, time::SystemTime};
 
@@ -11,14 +12,22 @@ impl Readiness {
     /// The row's state, as the row and VoiceOver read it.
     pub(crate) fn label(self) -> String {
         match self {
-            Self::Ready => "ready".into(),
-            Self::LeftToReview(1) => "1 place left to review".into(),
-            Self::LeftToReview(n) => format!("{n} places left to review"),
-            Self::Checking => "Checking names".into(),
-            Self::ChangedSinceReview => "Changed since review".into(),
-            Self::NotReviewed => "Not reviewed".into(),
-            Self::NamesNotReplaced(1) => "1 name not replaced".into(),
-            Self::NamesNotReplaced(n) => format!("{n} names not replaced"),
+            Self::Ready => crate::i18n::translation("Ready").unwrap_or("ready").into(),
+            Self::LeftToReview(n) => {
+                localized("{n} places left to review", &[("n", &n)], || match n {
+                    1 => "1 place left to review".into(),
+                    _ => format!("{n} places left to review"),
+                })
+            }
+            Self::Checking => t("Checking names").into(),
+            Self::ChangedSinceReview => crate::i18n::t("Changed since review").into(),
+            Self::NotReviewed => crate::i18n::t("Not reviewed").into(),
+            Self::NamesNotReplaced(n) => {
+                crate::i18n::localized("{n} names not replaced", &[("n", &n)], || match n {
+                    1 => "1 name not replaced".into(),
+                    _ => format!("{n} names not replaced"),
+                })
+            }
         }
     }
 }
@@ -29,8 +38,8 @@ impl ShelfDocument {
     /// moved since it was saved Ready says so (#1292).
     pub(crate) fn state(&self) -> String {
         match self.readiness {
-            Readiness::NotReviewed if !self.scanned => "Names not looked for yet".into(),
-            Readiness::NotReviewed if self.moved => "Moved · open it to share".into(),
+            Readiness::NotReviewed if !self.scanned => t("Names not looked for yet").into(),
+            Readiness::NotReviewed if self.moved => t("Moved · open it to share").into(),
             readiness => readiness.label(),
         }
     }
@@ -42,27 +51,42 @@ pub(crate) fn ago(edited: SystemTime, now: SystemTime) -> String {
         .duration_since(edited)
         .map_or(0, |elapsed| elapsed.as_secs());
     if seconds < 60 {
-        return "just now".into();
+        return t("just now").into();
     }
     if seconds < 3600 {
-        return format!("{} min ago", seconds / 60);
+        return phrase("{n} min ago", &[("n", &(seconds / 60))]);
     }
     let edited = chrono::DateTime::<chrono::Local>::from(edited);
     let now = chrono::DateTime::<chrono::Local>::from(now);
     let (day, today) = (edited.date_naive(), now.date_naive());
     if day == today {
-        format!("{} h ago", seconds / 3600)
+        phrase("{n} h ago", &[("n", &(seconds / 3600))])
     } else if today.pred_opt() == Some(day) {
-        "yesterday".into()
-    } else if chrono::Datelike::year(&day) == chrono::Datelike::year(&today) {
-        edited.format("%-d %b").to_string()
+        t("yesterday").into()
     } else {
-        edited.format("%-d %b %Y").to_string()
+        let same_year = chrono::Datelike::year(&day) == chrono::Datelike::year(&today);
+        let (short, full) = match crate::i18n::Language::active().tag() {
+            "en" => ("%-d %b", "%-d %b %Y"),
+            "ja" | "zh-Hans" => ("%-m月%-d日", "%Y年%-m月%-d日"),
+            "ko" => ("%-m월 %-d일", "%Y년 %-m월 %-d일"),
+            "ru" | "de" => ("%d.%m", "%d.%m.%Y"),
+            _ => ("%d/%m", "%d/%m/%Y"),
+        };
+        edited
+            .format(if same_year { short } else { full })
+            .to_string()
     }
 }
 
 /// "1,240 words".
 pub(crate) fn words(count: usize) -> String {
+    if crate::i18n::translation("{n} words").is_some() {
+        return if count == 1 {
+            t("1 word").into()
+        } else {
+            phrase("{n} words", &[("n", &count)])
+        };
+    }
     let digits = count.to_string();
     let mut grouped = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -108,6 +132,14 @@ fn category_noun(category: Category, count: usize) -> &'static str {
 /// its noun on its line ("1 phone number"): a long list wraps at the dots.
 pub(crate) fn breakdown(replaced: &[(Category, usize)]) -> String {
     let names: usize = replaced.iter().map(|(_, n)| n).sum();
+    if crate::i18n::translation("{n} names").is_some() {
+        let mut summary = phrase("{n} names", &[("n", &names)]);
+        for (category, n) in replaced {
+            summary.push_str(" · ");
+            summary.push_str(&format!("{} {n}", t(category.label())));
+        }
+        return summary;
+    }
     let categories = replaced
         .iter()
         .map(|(category, n)| format!("{n} {}", category_noun(*category, *n)).replace(' ', "\u{a0}"))
@@ -123,13 +155,13 @@ pub(crate) fn breakdown(replaced: &[(Category, usize)]) -> String {
 pub(crate) const COPY_FOR_AI: &str = "Copy for AI";
 /// A ready row's meta line: how many mentions its text replaced.
 pub(crate) fn replaced_label(replaced: usize) -> String {
-    format!("{replaced} replaced")
+    phrase("{n} replaced", &[("n", &replaced)])
 }
 /// A ready row whose Copy for AI was refused as its text was about to leave.
 pub(crate) const NOT_COPIED: &str = "Not copied";
 /// A row that is not ready, after a Copy for AI on it: its state, and why.
 pub(crate) fn not_copied(state: impl Display) -> String {
-    format!("Not copied · {state}")
+    phrase("Not copied · {state}", &[("state", &state)])
 }
 /// An Unfiled document with a Keep shows under its Vault share name; this
 /// when the Vault gave none (#1429).
@@ -162,7 +194,7 @@ pub(crate) const CHOOSE_WHOSE_NAMES: &str = "Choose whose names to use";
 pub(crate) const CLIPBOARD_NAMES_FROM: &str = "Clipboard names from";
 /// The source line: whose names the buttons use.
 pub(crate) fn names_from(source: impl Display) -> String {
-    format!("Names from {}", source)
+    phrase("Names from {source}", &[("source", &source)])
 }
 /// A clipboard action with no text to act on.
 pub(crate) const NO_TEXT: &str = "The clipboard has no text";
@@ -178,19 +210,30 @@ pub(crate) fn names_left(left: usize) -> String {
 pub(crate) const NOT_RECORDED: &str = "Couldn't record the names · clipboard unchanged";
 pub(crate) fn names_replaced(count: usize) -> String {
     match count {
-        0 => "No known names found".to_string(),
-        1 => "1 name replaced".to_string(),
-        n => format!("{n} names replaced"),
+        0 => t("No known names found").to_string(),
+        1 if crate::i18n::translation("{n} names replaced").is_none() => {
+            "1 name replaced".to_string()
+        }
+        n => phrase("{n} names replaced", &[("n", &n)]),
     }
 }
 impl ClipboardRestore {
     /// "7 names restored · 1 unrecognized".
     pub(crate) fn summary(&self) -> String {
-        format!(
-            "{} {} restored · {} unrecognized",
-            self.restored,
-            if self.restored == 1 { "name" } else { "names" },
-            self.unrecognised
+        localized(
+            "{restored} names restored · {unknown} unrecognized",
+            &[
+                ("restored", &self.restored),
+                ("unknown", &self.unrecognised),
+            ],
+            || {
+                format!(
+                    "{} {} restored · {} unrecognized",
+                    self.restored,
+                    if self.restored == 1 { "name" } else { "names" },
+                    self.unrecognised
+                )
+            },
         )
     }
 }
@@ -202,7 +245,7 @@ pub(crate) const SETTINGS: &str = crate::commands::table::SETTINGS.label;
 pub(crate) const QUIT: &str = crate::commands::table::QUIT.label;
 /// The row above the Clipboard section once an update is ready.
 pub(crate) fn restart_to_update(version: impl Display) -> String {
-    format!("Restart to update to {version}")
+    phrase("Restart to update to {version}", &[("version", &version)])
 }
 
 // ---- The setting and the first-close note -----------------------------------
@@ -230,10 +273,9 @@ pub(crate) const GOT_IT: &str = "Got it";
 /// The notice when the note's Quit when windows close could not save the
 /// switch.
 pub(crate) fn quit_when_windows_close_not_saved(error: impl Display) -> String {
-    format!(
-        "Could not save \u{201c}Quit when windows close\u{201d}: {error}. \
-         Turn off Settings \u{203a} General \u{203a} {} to try again.",
-        SETTING
+    phrase(
+        "Could not save “Quit when windows close”: {error}. Turn off Settings › General › {setting} to try again.",
+        &[("error", &error), ("setting", &t(SETTING))],
     )
 }
 

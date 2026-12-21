@@ -22,6 +22,7 @@ use std::{cell::Cell, rc::Rc};
 mod actions;
 mod ai_connector;
 pub(crate) mod dictionary;
+mod language;
 pub(crate) mod lists;
 mod model_setup;
 mod state;
@@ -88,11 +89,13 @@ pub struct Panel {
     pub applying: bool,
     pub working: Option<Model>,
     progress: Option<Progress>,
+    language_change: Option<gpui::Task<()>>,
+    language_error: bool,
     category: Category,
     category_focus: FocusHandle,
     /// The sidebar is collapsed, so the page lists the categories itself.
     pub inline_list: bool,
-    number_error: Option<String>,
+    number_error: Option<&'static str>,
     number_subscriptions: Vec<gpui::Subscription>,
     save_pending: bool,
     /// "AI connector (preview)" as the save in flight writes it (#1273).
@@ -185,7 +188,7 @@ impl Panel {
             pending: Model::ALL.map(models::pending).to_vec(),
             confidence: field(
                 text::OCR_MINIMUM_CONFIDENCE,
-                &draft.ocr.minimum_confidence.to_string(),
+                &text::confidence_value(draft.ocr.minimum_confidence),
                 theme.clone(),
                 cx,
             ),
@@ -195,6 +198,8 @@ impl Panel {
             applying: false,
             working: None,
             progress: None,
+            language_change: None,
+            language_error: false,
             category: Category::General,
             category_focus: cx.focus_handle().tab_stop(true),
             inline_list: false,
@@ -319,11 +324,8 @@ impl Panel {
         feature = "headless-renders",
         any(target_os = "macos", target_os = "windows")
     ))]
-    pub(crate) fn control_focus(&self, id: &'static str) -> Option<FocusHandle> {
-        self.controls
-            .borrow()
-            .get(&gpui::ElementId::from(id))
-            .cloned()
+    pub(crate) fn control_focus(&self, id: impl Into<gpui::ElementId>) -> Option<FocusHandle> {
+        self.controls.borrow().get(&id.into()).cloned()
     }
     /// Geometry from the three actual segments, cleared before each render:
     /// an omitted section or a choice below the fold cannot pass the contract.

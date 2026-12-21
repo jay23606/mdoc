@@ -358,7 +358,7 @@ impl DocumentView {
         cx: &mut Context<Self>,
     ) {
         let source = self.project.link().map_or_else(
-            || text::THIS_DOCUMENT.to_string(),
+            || crate::i18n::t(text::THIS_DOCUMENT).to_string(),
             |l| format!("“{}”", l.name),
         );
         let notice = match replaced {
@@ -411,7 +411,7 @@ impl DocumentView {
             );
         }
         let source = self.project.link().map_or_else(
-            || text::THIS_DOCUMENT.to_string(),
+            || crate::i18n::t(text::THIS_DOCUMENT).to_string(),
             |l| format!("“{}”", l.name),
         );
         let notice = text::restored_clipboard(restored.restored, restored.unrecognised, &source);

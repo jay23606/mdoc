@@ -4,7 +4,7 @@
 //! Model comparison window, each a constant or a function, with their counts
 //! and plurals worded here.
 use super::comment_rail::Thread;
-use crate::ui;
+use crate::i18n::{phrase, t};
 use mdoc_import::comments::Comment;
 use mdoc_import::docx_preview::PreviewError;
 use std::fmt::Display;
@@ -61,9 +61,13 @@ pub(crate) fn recognized_by(
     dpi: impl Display,
     minimum_confidence: impl Display,
 ) -> String {
-    format!(
-        "Text recognized by {} · {} DPI · minimum confidence {}",
-        model, dpi, minimum_confidence
+    phrase(
+        "Text recognized by {model} · {dpi} DPI · minimum confidence {confidence}",
+        &[
+            ("model", &model),
+            ("dpi", &dpi),
+            ("confidence", &minimum_confidence),
+        ],
     )
 }
 
@@ -72,19 +76,20 @@ pub(crate) fn recognized_by(
 /// The header's next action while names wait for a decision.
 /// "Replace 5 names in 6 places"; "Replace 5 names" when each is in one.
 pub(crate) fn replace_names_label(names: usize, places: usize) -> String {
-    let unit = if names == 1 { "name" } else { "names" };
-    if places > names {
-        format!("Replace {names} {unit} in {places} places")
-    } else {
-        format!("Replace {names} {unit}")
-    }
+    let key = match (names, places > names) {
+        (1, false) => "Replace 1 name",
+        (1, true) => "Replace 1 name in {places} places",
+        (_, false) => "Replace {names} names",
+        (_, true) => "Replace {names} names in {places} places",
+    };
+    phrase(key, &[("names", &names), ("places", &places)])
 }
 /// The header's next action while only uncertain mentions wait: their
 /// cards, since replacing can't settle them.
 pub(crate) fn review_names_label(names: usize) -> String {
     match names {
-        1 => "Review 1 name".into(),
-        n => format!("Review {n} names"),
+        1 => t("Review 1 name").into(),
+        n => phrase("Review {n} names", &[("n", &n)]),
     }
 }
 /// The header's first action on a document: look for names.
@@ -130,11 +135,11 @@ pub(crate) const FIND_NAMES_TO_REPLACE: &str = "Find names to replace";
 /// The header's line for what the conversion left out, as a screen reader
 /// reads it.
 pub(crate) fn left_out(line: impl Display) -> String {
-    format!("Left out of the text: {line}")
+    phrase("Left out of the text: {line}", &[("line", &line)])
 }
 
-pub(crate) const HIDE_REPLACEMENTS: &str = "Hide names";
-pub(crate) const SHOW_REPLACEMENTS: &str = "Show names";
+pub(crate) const HIDE_REPLACEMENTS: &str = "Hide Names, Share and Notes";
+pub(crate) const SHOW_REPLACEMENTS: &str = "Show Names, Share and Notes";
 pub(crate) const MORE_ACTIONS: &str = "Document actions";
 /// Why a menu row is off.
 pub(crate) const CONVERT_FIRST: &str = "Convert the document to text first.";
@@ -154,7 +159,7 @@ pub(crate) const SOURCE: &str = "Original";
 
 /// The Spelling row, with how many words are flagged.
 pub(crate) fn spelling_count(misspelled: impl Display) -> String {
-    format!("Spelling · {misspelled}")
+    phrase("Spelling · {misspelled}", &[("misspelled", &misspelled)])
 }
 
 // ---- The empty page -------------------------------------------------------------
@@ -170,23 +175,31 @@ pub(crate) const THIS_COMPUTER: &str = "this computer";
 
 /// The privacy line's explanation, on hover.
 pub(crate) fn runs_on(machine: impl Display) -> String {
-    format!(
-        "Detection, conversion and Projects run on {machine}. mdoc goes online only \
-         to check for updates and to download models you choose."
+    phrase(
+        "Detection, conversion and Projects run on {machine}.",
+        &[("machine", &machine)],
     )
 }
 
 /// The privacy line with its explanation, as a screen reader reads it.
 pub(crate) fn stay_on_detail(machine: impl Display, detail: impl Display) -> String {
-    format!("Documents stay on {machine}. {detail}")
+    format!("{}. {detail}", stay_on(machine))
 }
 
 /// The empty page's privacy line.
 pub(crate) fn stay_on(machine: impl Display) -> String {
-    format!("Documents stay on {machine}")
+    phrase("Documents stay on {machine}", &[("machine", &machine)])
 }
 
 // ---- The conversion card -----------------------------------------------------
+
+/// Only static messages from import and preview have catalog entries.
+/// Keep technical details and the original errors used by retry logic.
+pub(crate) fn display_message(message: String) -> String {
+    crate::i18n::translation(&message)
+        .map(str::to_owned)
+        .unwrap_or(message)
+}
 
 pub(crate) const WAITING_TO_CONVERT: &str = "Waiting to convert…";
 pub(crate) const CONVERSION_CANCELLED: &str = "Conversion cancelled";
@@ -196,24 +209,36 @@ pub(crate) const RECOGNITION_NEEDS_ATTENTION: &str = "Text recognition needs you
 
 /// Why a PDF whose pages all lack text needs recognition, for `count` pages.
 pub(crate) fn no_usable_text_all(count: usize) -> String {
-    format!(
-        "{} usable text. Recognition reads {} on this computer; the original stays in the preview.",
-        if count == 1 {
-            "The page has no"
-        } else {
-            "No page has"
+    crate::i18n::localized(
+        "No page has usable text. Recognition reads them on this computer; the original stays in the preview.",
+        &[],
+        || {
+            format!(
+                "{} usable text. Recognition reads {} on this computer; the original stays in the preview.",
+                if count == 1 {
+                    "The page has no"
+                } else {
+                    "No page has"
+                },
+                if count == 1 { "it" } else { "them" },
+            )
         },
-        if count == 1 { "it" } else { "them" },
     )
 }
 
 /// Why some pages need recognition: `count` of them, at `pages`.
 pub(crate) fn no_usable_text(count: usize, pages: impl Display) -> String {
-    format!(
-        "{count} {} no usable text ({}). Recognition reads {} on this computer; the original stays in the preview.",
-        if count == 1 { "page has" } else { "pages have" },
-        pages,
-        if count == 1 { "it" } else { "them" },
+    crate::i18n::localized(
+        "{count} pages have no usable text ({pages}). Recognition reads them on this computer; the original stays in the preview.",
+        &[("count", &count), ("pages", &pages)],
+        || {
+            format!(
+                "{count} {} no usable text ({}). Recognition reads {} on this computer; the original stays in the preview.",
+                if count == 1 { "page has" } else { "pages have" },
+                pages,
+                if count == 1 { "it" } else { "them" },
+            )
+        },
     )
 }
 
@@ -230,11 +255,59 @@ pub(crate) fn cannot_read(
     engine: impl Display,
     languages: impl Display,
 ) -> String {
-    format!("{}. {} OCR cannot read {}.", reason, engine, languages)
+    phrase(
+        "{reason}. {engine} OCR cannot read {languages}.",
+        &[
+            ("reason", &reason),
+            ("engine", &engine),
+            ("languages", &languages),
+        ],
+    )
 }
 
 pub(crate) const RECOGNITION_LANGUAGES: &str = "Recognition languages";
 pub(crate) const RECOGNIZE: &str = "Recognize";
+
+/// The recognizer supplies an English explanation. Translate only the
+/// known hints, leaving a new engine's explanation intact.
+pub(crate) fn recognition_hint(hint: &str) -> String {
+    let Some((languages, reason)) = hint.split_once(": ") else {
+        return hint.to_owned();
+    };
+    let Some(languages) = crate::i18n::translation(languages) else {
+        return hint.to_owned();
+    };
+    let key = match reason {
+        "picked for this document" => "{languages}: picked for this document",
+        "your default in Settings" => "{languages}: your default in Settings",
+        _ => {
+            for template in [
+                "the text layer has no {languages} text",
+                "the text layer has {languages} text",
+                "the text layer is in {languages}",
+                "the file name is in {languages}",
+                "the file name mentions {languages}",
+                "this computer has a {languages} keyboard",
+                "no sign of {languages} in the text, file name or keyboard",
+            ] {
+                let (start, end) = template.split_once("{languages}").unwrap();
+                if let Some(label) = reason
+                    .strip_prefix(start)
+                    .and_then(|s| s.strip_suffix(end))
+                    .and_then(crate::i18n::translation)
+                {
+                    let detail = phrase(template, &[("languages", &label)]);
+                    return phrase(
+                        "{languages}: {reason}",
+                        &[("languages", &languages), ("reason", &detail)],
+                    );
+                }
+            }
+            return hint.to_owned();
+        }
+    };
+    phrase(key, &[("languages", &languages)])
+}
 
 /// A language choice on the card, as the tests find it.
 pub(crate) fn recognize_selector(label: impl Display) -> String {
@@ -247,12 +320,34 @@ pub(crate) const RECOGNITION_CANCELLED: &str = "Recognition cancelled.";
 
 /// The card's note on a model that is installed.
 pub(crate) fn runs_here(name: impl Display) -> String {
-    format!("{name} · runs on this computer")
+    phrase("{name} · runs on this computer", &[("name", &name)])
 }
 
-/// The card's note on a model still to download, `size` once.
-pub(crate) fn downloads_once(name: impl Display, size: impl Display) -> String {
-    format!("{name} · {}, once · then runs on this computer", size)
+/// The card's note distinguishes a full download from the remaining bytes.
+pub(crate) fn downloads_once(name: &str, pending: mdoc_import::model_download::Pending) -> String {
+    let mb = mdoc_import::model_download::megabytes(pending.total());
+    let english = || {
+        format!(
+            "{name} · {}, once · then runs on this computer",
+            pending.download_label()
+        )
+    };
+    if pending.resumed() {
+        crate::i18n::localized(
+            "{model} · {size} MB left to download",
+            &[("model", &name), ("size", &mb)],
+            english,
+        )
+    } else {
+        crate::i18n::localized(
+            "{name} · {size}, once · then runs on this computer",
+            &[
+                ("name", &name),
+                ("size", &phrase("{mb} MB", &[("mb", &mb)])),
+            ],
+            english,
+        )
+    }
 }
 
 /// The card's title by how many pages need recognition.
@@ -303,7 +398,7 @@ pub(crate) const PRESERVE_THE_SOURCE: &str =
     "Choose a different path to preserve the imported source.";
 
 pub(crate) fn could_not_export(error: impl Display) -> String {
-    format!("Could not export: {error}")
+    phrase("Could not export: {error}", &[("error", &error)])
 }
 
 /// The system file dialog could not open. On Linux GPUI uses the
@@ -361,7 +456,10 @@ pub(crate) const PDF_ENCRYPTION_UNSUPPORTED: &str =
 pub(crate) const PDF_DAMAGED: &str = "This PDF is damaged or incomplete, so it can't be previewed.";
 
 pub(crate) fn encryption_unsupported(scheme: impl Display) -> String {
-    format!("This document uses {scheme} encryption, which mdoc can’t unlock.")
+    crate::i18n::phrase(
+        "This document uses {scheme} encryption, which mdoc can’t unlock.",
+        &[("scheme", &scheme)],
+    )
 }
 
 /// The one sentence the preview pane shows for a failed DOCX preview. The
@@ -476,19 +574,24 @@ pub(crate) fn comments_on_line(count: usize, card: impl FnOnce() -> String) -> S
 // ---- Find and Replace -------------------------------------------------------------
 
 pub(crate) fn replace_all_status(replaced: usize, formatting: usize, alias: usize) -> String {
-    let mut status = format!("Replaced {replaced}");
+    let status = phrase("Replaced {replaced}", &[("replaced", &replaced)]);
     let mut skipped = Vec::new();
     if formatting > 0 {
-        skipped.push(format!("{formatting} (formatting)"));
+        skipped.push(phrase(
+            "{formatting} (formatting)",
+            &[("formatting", &formatting)],
+        ));
     }
     if alias > 0 {
-        skipped.push(format!("{alias} (alias)"));
+        skipped.push(phrase("{alias} (alias)", &[("alias", &alias)]));
     }
-    if !skipped.is_empty() {
-        status.push_str(" · skipped ");
-        status.push_str(&skipped.join(" · "));
+    if skipped.is_empty() {
+        return status;
     }
-    status
+    phrase(
+        "{replaced} · skipped {details}",
+        &[("replaced", &status), ("details", &skipped.join(" · "))],
+    )
 }
 
 /// Why Replace left a match.
@@ -504,20 +607,21 @@ pub(crate) fn find_counter(
     matches: usize,
 ) -> (String, gpui::SharedString) {
     if empty_query {
-        ("0 / 0".into(), "No search".into())
+        ("0 / 0".into(), t("No search").into())
     } else if searching {
-        ("Searching…".into(), "Searching…".into())
+        let label = t("Searching…");
+        (label.into(), label.into())
     } else if matches == 0 {
-        ("0 matches".into(), "No matches".into())
+        (t("0 matches").into(), t("No matches").into())
     } else {
         let position = active.map_or(0, |index| index + 1);
-        let spoken = if position == 0 {
-            format!(
-                "{matches} {}",
-                if matches == 1 { "match" } else { "matches" }
-            )
-        } else {
-            ui::text::position_of("Match", position, matches)
+        let spoken = match (position, matches) {
+            (0, 1) => t("1 match").to_string(),
+            (0, _) => phrase("{matches} matches", &[("matches", &matches)]),
+            _ => phrase(
+                "Match {position} of {total}",
+                &[("position", &position), ("total", &matches)],
+            ),
         };
         (format!("{position} / {matches}"), spoken.into())
     }
@@ -572,15 +676,22 @@ pub(crate) fn ocr_summary(
     dpi: impl Display,
     minimum_confidence: impl Display,
 ) -> String {
-    format!(
-        "{} · {} DPI · minimum confidence {} · Force · CPU",
-        model, dpi, minimum_confidence
+    phrase(
+        "{model} · {dpi} DPI · minimum confidence {confidence} · Force · CPU",
+        &[
+            ("model", &model),
+            ("dpi", &dpi),
+            ("confidence", &minimum_confidence),
+        ],
     )
 }
 
 /// A run's pseudonymization settings.
 pub(crate) fn pii_summary(model: impl Display, threshold: impl Display) -> String {
-    format!("{} · threshold {} · CPU", model, threshold)
+    phrase(
+        "{model} · threshold {threshold} · CPU",
+        &[("model", &model), ("threshold", &threshold)],
+    )
 }
 
 /// The report's renderer, in its OCR identity.
@@ -590,7 +701,10 @@ pub(crate) const SPAN_CONFIDENCE: &str = "GLiNER2 span confidence";
 
 /// A pseudonymization run's measurements.
 pub(crate) fn candidates(count: impl Display) -> String {
-    format!("{count} candidates · confidence and count are not accuracy scores")
+    phrase(
+        "{count} candidates · confidence and count are not accuracy scores",
+        &[("count", &count)],
+    )
 }
 
 /// An OCR run's measurements for one page.
@@ -601,9 +715,15 @@ pub(crate) fn page_measurements(
     preparation: impl Display,
     warnings: impl Display,
 ) -> String {
-    format!(
-        "Page {} · render {} ms · recognition {} ms · preparation {} ms · warnings {}",
-        page, render, recognition, preparation, warnings
+    phrase(
+        "Page {page} · render {render} ms · recognition {recognition} ms · preparation {preparation} ms · warnings {warnings}",
+        &[
+            ("page", &page),
+            ("render", &render),
+            ("recognition", &recognition),
+            ("preparation", &preparation),
+            ("warnings", &warnings),
+        ],
     )
 }
 
@@ -615,9 +735,16 @@ pub(crate) fn prediction(
     start: impl Display,
     end: impl Display,
 ) -> String {
-    format!(
-        "{}  [{}]  {:.3}  bytes {}–{}",
-        text, category, confidence, start, end
+    let confidence = format!("{confidence:.3}");
+    phrase(
+        "{text}  [{category}]  {confidence}  bytes {start}–{end}",
+        &[
+            ("text", &text),
+            ("category", &category),
+            ("confidence", &confidence),
+            ("start", &start),
+            ("end", &end),
+        ],
     )
 }
 
@@ -643,9 +770,9 @@ pub(crate) const THRESHOLD_OUT_OF_RANGE: &str =
     "Threshold/confidence must be finite and between 0 and 1.";
 
 pub(crate) fn model_not_ready(model: impl Display) -> String {
-    format!(
-        "{} is not ready. Download/repair it in Settings first.",
-        model
+    phrase(
+        "{model} is not ready. Download/repair it in Settings first.",
+        &[("model", &model)],
     )
 }
 
@@ -658,7 +785,10 @@ pub(crate) const COMPARE_PII_MODELS: &str = "Compare pseudonymization models";
 pub(crate) const NEW_COMPARISON: &str = "New comparison";
 
 pub(crate) fn captured_input(hash: impl Display, snapshot: impl Display) -> String {
-    format!("Captured input SHA-256: {} · {}", hash, snapshot)
+    phrase(
+        "Captured input SHA-256: {hash} · {snapshot}",
+        &[("hash", &hash), ("snapshot", &snapshot)],
+    )
 }
 
 pub(crate) const PDF_SNAPSHOT: &str = "PDF snapshot";
@@ -666,7 +796,7 @@ pub(crate) const MARKDOWN_SNAPSHOT: &str = "Full text";
 
 /// A run's row, numbered from 1.
 pub(crate) fn run_number(number: impl Display) -> String {
-    format!("Run {}", number)
+    phrase("Run {number}", &[("number", &number)])
 }
 
 pub(crate) const MINIMUM_CONFIDENCE: &str = "minimum confidence";

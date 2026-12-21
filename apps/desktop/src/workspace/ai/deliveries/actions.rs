@@ -139,7 +139,7 @@ impl Workspace {
             Arrived::Reply(id) => {
                 self.ai.project.seen(Some(id), None);
                 if vault.reply(id).is_err() {
-                    self.notices.post(text::REPLY_DELETED.to_string());
+                    self.notices.post(text::REPLY_DELETED);
                 } else {
                     self.open_reply(id, window, cx);
                 }
@@ -155,7 +155,7 @@ impl Workspace {
                         let tab = self.tabs.active();
                         self.review_if_asked(tab, window, cx);
                     }
-                    None => self.notices.post(text::DOCUMENT_DELETED.to_string()),
+                    None => self.notices.post(text::DOCUMENT_DELETED),
                 }
             }
         }

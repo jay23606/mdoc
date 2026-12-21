@@ -106,7 +106,7 @@ impl DocumentView {
         }
         let (view, text) = (view.downgrade(), text.to_owned());
         vec![gpui_pdf::SelectionItem {
-            label: text::REPLACE_WITH_ALIAS.into(),
+            label: crate::i18n::t(text::REPLACE_WITH_ALIAS).into(),
             run: Rc::new(move |window, cx| {
                 view.update(cx, |this, cx| this.replace_from_source(&text, window, cx))
                     .ok();
@@ -291,7 +291,7 @@ impl DocumentView {
                         // as ↑/↓ reach it.
                         .role(gpui::Role::ListBox)
                         .aria_label(text::source_which(wording.as_deref().unwrap_or_default()))
-                        .aria_description(text::SOURCE_WHICH_DETAIL)
+                        .aria_description(crate::i18n::t(text::SOURCE_WHICH_DETAIL))
                         .tab_group()
                         .tab_stop(false)
                         .track_focus(&self.pii.focus)
@@ -342,12 +342,12 @@ impl DocumentView {
                                         .child(
                                             div()
                                                 .text_color(palette.header_muted)
-                                                .child(text::SOURCE_WHICH_DETAIL),
+                                                .child(crate::i18n::t(text::SOURCE_WHICH_DETAIL)),
                                         ),
                                 )
                                 .child(
                                     ui::close_control("place-chooser-close", theme)
-                                        .aria_label(crate::ui::text::CANCEL)
+                                        .aria_label(crate::i18n::t(crate::ui::text::CANCEL))
                                         .on_click(|_, window, cx| {
                                             window.dispatch_action(Box::new(PiiClosePopup), cx)
                                         }),

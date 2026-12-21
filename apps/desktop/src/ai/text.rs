@@ -6,6 +6,7 @@
 use super::ask::app;
 use super::companion::hotkey::Refused;
 use super::connector::setup::{Host, Refusal};
+use crate::i18n::{localized, phrase, t};
 use mdoc_store::settings::{AskWith, Hotkey};
 use std::fmt::Display;
 
@@ -13,11 +14,11 @@ use std::fmt::Display;
 
 /// What `with`'s menu row and the button's main part read.
 pub(crate) fn label(with: AskWith) -> &'static str {
-    match with {
+    crate::i18n::t(match with {
         AskWith::Claude => "Ask Claude",
         AskWith::ChatGpt => "Ask in a ChatGPT thread",
         AskWith::CopyForAi => "Copy for AI",
-    }
+    })
 }
 
 /// The prompt for a document the connector labels `label`, id `doc_id`.
@@ -45,10 +46,8 @@ pub(crate) fn opened(with: AskWith, project: &str) -> String {
 
 /// The Unfiled card's title, for `with`'s app.
 pub(crate) fn unfiled_title(with: AskWith) -> String {
-    format!(
-        "Ask {} about an Unfiled document?",
-        app(with).unwrap_or("an AI app")
-    )
+    let app = app(with).unwrap_or("an AI app");
+    crate::i18n::phrase("Ask {app} about an Unfiled document?", &[("app", &app)])
 }
 
 pub(crate) const UNFILED_TEXT: &str = "AI apps read only the Project you share, never Unfiled. Move it to a new Project and share \
@@ -58,15 +57,15 @@ pub(crate) const MOVE_AND_SHARE: &str = "Move to a new Project and share";
 
 /// The Unfiled card's text when Project `shared` is shared (#1312).
 pub(crate) fn unfiled_shared_text(shared: &str) -> String {
-    format!(
-        "AI apps read only the Project you share, never Unfiled. Move it to \u{201c}{shared}\u{201d}, \
-         the Project you share, or to a new Project?"
+    crate::i18n::phrase(
+        "AI apps read only the Project you share, never Unfiled. Move it to “{shared}”, the Project you share, or to a new Project?",
+        &[("shared", &shared)],
     )
 }
 
 /// The Unfiled card's first choice when Project `shared` is shared.
 pub(crate) fn move_into_and_ask(shared: &str) -> String {
-    format!("Move to \u{201c}{shared}\u{201d} and ask")
+    crate::i18n::phrase("Move to “{shared}” and ask", &[("shared", &shared)])
 }
 
 /// Why Ask did nothing for a document excluded from AI.
@@ -74,8 +73,6 @@ pub(crate) const EXCLUDED: &str = "This document is excluded from AI apps.";
 
 // ---- The companion ---------------------------------------------------------
 
-/// The companion's heading.
-pub(crate) const SHARED_WITH_AI_APPS_HEADING: &str = "SHARED WITH AI APPS";
 pub(crate) const SHARED_WITH_AI_APPS: &str = "Shared with AI apps";
 pub(crate) const HIDE: &str = "Hide";
 pub(crate) const STOP_SHARING: &str = "Stop sharing";
@@ -86,15 +83,18 @@ pub(crate) const NO_PROJECT_SHARED_LOCKED: &str = "No Project shared. Unlock mdo
 
 /// The review card's title once the document is Ready.
 pub(crate) fn review_ready(label: impl Display) -> String {
-    format!("\u{201c}{}\u{201d} is Ready", label)
+    phrase("“{label}” is Ready", &[("label", &label)])
 }
 /// The review card's line once the document is Ready.
 pub(crate) fn can_read_it_now(from: impl Display) -> String {
-    format!("{} can read it now.", from)
+    phrase("{from} can read it now.", &[("from", &from)])
 }
 /// The review card's title while it asks for a review.
 pub(crate) fn asked_for(from: impl Display, label: impl Display) -> String {
-    format!("{} asked for \u{201c}{}\u{201d}", from, label)
+    phrase(
+        "{from} asked for “{label}”",
+        &[("from", &from), ("label", &label)],
+    )
 }
 /// How a document's state starts while it needs review, as the window's
 /// companion source words it.
@@ -103,22 +103,28 @@ pub(crate) const NEEDS_REVIEW: &str = "Needs review · ";
 /// says.
 pub(crate) fn finish_in_mdoc(why: Option<&str>) -> String {
     match why {
-        Some(why) => format!("Finish its review in mdoc · {why}"),
-        None => "Finish its review in mdoc.".to_string(),
+        Some(why) => phrase("Finish its review in mdoc · {why}", &[("why", &why)]),
+        None => t("Finish its review in mdoc.").to_string(),
     }
 }
 /// The review card's line while it lists proposals: what replacing does
 /// for the app that asked, as far as these names are all that is left.
 pub(crate) fn replacing_lets(from: impl Display, opens: bool, count: usize) -> String {
     match opens {
-        true => format!("Replace all {count} and {from} can read it straight away."),
-        false => format!("{from} can read it once you finish its review in mdoc."),
+        true => phrase(
+            "Replace all {count} and {from} can read it straight away.",
+            &[("count", &count), ("from", &from)],
+        ),
+        false => phrase(
+            "{from} can read it once you finish its review in mdoc.",
+            &[("from", &from)],
+        ),
     }
 }
 pub(crate) const REVIEW_IN_MDOC: &str = "Review in mdoc";
 /// The review card's second button: every name it lists.
 pub(crate) fn replace_all(count: usize) -> String {
-    format!("Replace all {count}")
+    phrase("Replace all {count}", &[("count", &count)])
 }
 /// A row's state while the review card above covers its document: the
 /// card holds the count.
@@ -126,36 +132,52 @@ pub(crate) const NEEDS_REVIEW_ONLY: &str = "Needs review";
 pub(crate) const REPLACING: &str = "Replacing…";
 /// How many names a review's proposals replace.
 pub(crate) fn names_to_replace(count: usize) -> String {
-    match count {
+    localized("{n} names to replace", &[("n", &count)], || match count {
         1 => "1 name to replace".to_string(),
         n => format!("{n} names to replace"),
-    }
+    })
 }
 /// The proposals' name for a screen reader, while they show.
 pub(crate) const PROPOSALS: &str = "Proposals";
 /// The proposals' name for a screen reader, while hidden.
 pub(crate) fn proposals_hidden(names: impl Display) -> String {
-    format!("{names}, hidden. Point at them to see them.")
+    phrase(
+        "{names}, hidden. Point at them to see them.",
+        &[("names", &names)],
+    )
 }
 /// The proposals' place while hidden.
 pub(crate) fn point_to_see(names: impl Display) -> String {
-    format!("{names}. Point here to see them.")
+    phrase("{names}. Point here to see them.", &[("names", &names)])
 }
 /// One proposal for a screen reader: the wording, its alias, its mentions.
 pub(crate) fn proposal(original: impl Display, alias: impl Display, mentions: usize) -> String {
-    format!(
-        "{} becomes {}, {} {}",
-        original,
-        alias,
-        mentions,
-        if mentions == 1 { "mention" } else { "mentions" }
+    localized(
+        "{original} becomes {alias}, {mentions} mentions",
+        &[
+            ("original", &original),
+            ("alias", &alias),
+            ("mentions", &mentions),
+        ],
+        || {
+            format!(
+                "{} becomes {}, {} {}",
+                original,
+                alias,
+                mentions,
+                if mentions == 1 { "mention" } else { "mentions" }
+            )
+        },
     )
 }
 pub(crate) const DOCUMENTS: &str = "Documents";
 /// The documents' name for a screen reader.
 pub(crate) const DOCUMENTS_AI_APPS_CAN_ASK_FOR: &str = "Documents AI apps can ask for";
 pub(crate) fn documents_not_listed(error: impl Display) -> String {
-    format!("The documents can't be listed. {error}")
+    crate::i18n::phrase(
+        "The documents can't be listed. {error}",
+        &[("error", &error)],
+    )
 }
 pub(crate) const NO_DOCUMENTS: &str = "No documents in this Project yet.";
 /// The reply's name for a screen reader, while it shows.
@@ -172,11 +194,14 @@ pub(crate) const NOT_SAVED: &str = "Not saved. Try again";
 pub(crate) const SAVE_AS_DOCUMENT: &str = "Save as document";
 /// The reply's heading.
 pub(crate) fn latest_reply(from: impl Display) -> String {
-    format!("Latest reply · from {}", from)
+    crate::i18n::phrase("Latest reply · from {from}", &[("from", &from)])
 }
 /// The drop target while a Project is shared.
 pub(crate) fn drop_to_add(project: impl Display) -> String {
-    format!("Drop files here to add them to {}", project)
+    crate::i18n::phrase(
+        "Drop files here to add them to {project}",
+        &[("project", &project)],
+    )
 }
 /// The drop target while nothing is shared.
 pub(crate) const DROP_TO_OPEN: &str = "Drop files here to open them in mdoc";
@@ -192,13 +217,14 @@ impl Refused {
     pub(crate) fn message(&self, hotkey: Hotkey) -> String {
         let label = hotkey.label();
         match self {
-            Refused::Taken => format!(
-                "{label} is in use by another app or by macOS. Record another shortcut; the \
-                 menu bar icon still opens the companion."
+            Refused::Taken => crate::i18n::phrase(
+                "{label} is in use by another app or by macOS. Record another shortcut; the menu bar icon still opens the companion.",
+                &[("label", &label)],
             ),
-            Refused::Failed(why) => {
-                format!("Couldn't set {label}: {why}. The menu bar icon still opens the companion.")
-            }
+            Refused::Failed(why) => crate::i18n::phrase(
+                "Couldn't set {label}: {why}. The menu bar icon still opens the companion.",
+                &[("label", &label), ("why", &why)],
+            ),
         }
     }
 }
@@ -244,21 +270,19 @@ pub(crate) fn cant_listen_log(endpoint: impl Display, error: impl Display) -> St
 /// A failed start in Settings' words (#1220, decided by default on #1091).
 pub(crate) fn failed_start(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::AddrInUse {
-        return "Couldn't start the connector: another copy of mdoc is using it. Quit the other \
-                copy, then turn AI connector (preview) off and on."
+        return "Couldn't start the connector: another copy of mdoc is using it. Quit the other copy, then turn AI connector (preview) off and on."
             .into();
     }
     // A socket's path the system can't take (#1311): no retry helps.
     if error.kind() == std::io::ErrorKind::InvalidFilename {
-        return "Couldn't start the connector: the path to its folder is too long for this \
-                computer."
+        return "Couldn't start the connector: the path to its folder is too long for this computer."
             .into();
     }
     let why = error.to_string();
     let why = why.trim_end().trim_end_matches('.');
-    format!(
-        "Couldn't start the connector: {why}. Turn AI connector (preview) off and on to try \
-         again."
+    crate::i18n::phrase(
+        "Couldn't start the connector: {why}. Turn AI connector (preview) off and on to try again.",
+        &[("why", &why)],
     )
 }
 
@@ -270,43 +294,53 @@ impl Refusal {
     pub(crate) fn message(&self, host: Host) -> String {
         let app = host.name();
         match self {
-            Self::NotInstalled => {
-                format!("{app} isn't installed on this computer, or hasn't been opened yet.")
-            }
+            Self::NotInstalled => crate::i18n::phrase(
+                "{app} isn't installed on this computer, or hasn't been opened yet.",
+                &[("app", &app)],
+            ),
             Self::NoShim => {
-                "mdoc-mcp isn't installed beside mdoc. Reinstall mdoc to add it.".into()
+                crate::i18n::t("mdoc-mcp isn't installed beside mdoc. Reinstall mdoc to add it.")
+                    .into()
             }
-            Self::NotInPlace => format!(
-                "Move mdoc to your Applications folder first: {app} can't start it from where it \
-                 runs now."
+            Self::NotInPlace => crate::i18n::phrase(
+                "Move mdoc to your Applications folder first: {app} can't start it from where it runs now.",
+                &[("app", &app)],
             ),
-            Self::Unparsable => format!(
-                "{app}'s settings file can't be read, so mdoc won't change it. Fix or remove it, \
-                 then try again."
+            Self::Unparsable => crate::i18n::phrase(
+                "{app}'s settings file can't be read, so mdoc won't change it. Fix or remove it, then try again.",
+                &[("app", &app)],
             ),
-            Self::Unexpected => format!(
-                "{app}'s settings file isn't in the form mdoc expects, so mdoc won't change it."
+            Self::Unexpected => crate::i18n::phrase(
+                "{app}'s settings file isn't in the form mdoc expects, so mdoc won't change it.",
+                &[("app", &app)],
             ),
-            Self::AlreadyAdded => format!("mdoc is already in {app}'s settings."),
-            Self::NotAdded => format!("mdoc isn't in {app}'s settings."),
-            Self::Linked => format!(
-                "{app}'s settings file is a link to another file, so mdoc won't replace it. \
-                 Add the entry where the link points, by hand."
+            Self::AlreadyAdded => {
+                crate::i18n::phrase("mdoc is already in {app}'s settings.", &[("app", &app)])
+            }
+            Self::NotAdded => {
+                crate::i18n::phrase("mdoc isn't in {app}'s settings.", &[("app", &app)])
+            }
+            Self::Linked => crate::i18n::phrase(
+                "{app}'s settings file is a link to another file, so mdoc won't replace it. Add the entry where the link points, by hand.",
+                &[("app", &app)],
             ),
-            Self::Changed => format!(
-                "{app}'s settings file changed since mdoc showed it. Nothing was written; look \
-                 at the change again."
+            Self::Changed => crate::i18n::phrase(
+                "{app}'s settings file changed since mdoc showed it. Nothing was written; look at the change again.",
+                &[("app", &app)],
             ),
             Self::Io {
                 writing: false,
                 error,
-            } => format!("mdoc couldn't read {app}'s settings file: {error}."),
+            } => crate::i18n::phrase(
+                "mdoc couldn't read {app}'s settings file: {error}.",
+                &[("app", &app), ("error", &error)],
+            ),
             Self::Io {
                 writing: true,
                 error,
-            } => format!(
-                "mdoc couldn't write {app}'s settings file: {error}. If {app} is open, quit it \
-                 and try again."
+            } => crate::i18n::phrase(
+                "mdoc couldn't write {app}'s settings file: {error}. If {app} is open, quit it and try again.",
+                &[("app", &app), ("error", &error)],
             ),
         }
     }

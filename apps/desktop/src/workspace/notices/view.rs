@@ -2,6 +2,7 @@
 //! crash report's bar and the update card.
 
 use super::text;
+use crate::i18n::t;
 use crate::ui::{self, style};
 use crate::workspace::Workspace;
 use gpui::prelude::*;
@@ -44,25 +45,25 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .text_color(palette.header_fg)
-                                .child(text::HAD_A_PROBLEM),
+                                .child(t(text::HAD_A_PROBLEM)),
                         )
                         .when(!open, |v| {
                             v.child(
-                                action("crash-preview", text::SEE_WHAT_WOULD_BE_SENT).on_click(
+                                action("crash-preview", t(text::SEE_WHAT_WOULD_BE_SENT)).on_click(
                                     cx.listener(|this, _, _, cx| this.preview_crash_report(cx)),
                                 ),
                             )
                         })
                         .when(open, |v| {
                             v.child(
-                                action("crash-send", text::SEND)
-                                    .tooltip(style::tooltip(text::SEND_TIP.into(), theme))
+                                action("crash-send", t(text::SEND))
+                                    .tooltip(style::tooltip(t(text::SEND_TIP).into(), theme))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.send_crash_report(&send_report, cx)
                                     })),
                             )
                             .child(
-                                action("crash-copy", text::COPY).on_click(cx.listener(
+                                action("crash-copy", t(text::COPY)).on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.copy_crash_report(copy_report.clone(), cx)
                                     },
@@ -70,7 +71,7 @@ impl Workspace {
                             )
                         })
                         .child(
-                            action("crash-dismiss", crate::ui::text::DISMISS).on_click(
+                            action("crash-dismiss", t(crate::ui::text::DISMISS)).on_click(
                                 cx.listener(|this, _, _, cx| this.finish_crash_report(cx)),
                             ),
                         ),
@@ -98,7 +99,11 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn notice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.notices.message().map(str::to_owned).map(|notice| {
+        self.notices.message().map(|notice| {
+            // Keep the original notice for withdrawal when the Vault opens.
+            let notice = crate::i18n::translation(notice)
+                .unwrap_or(notice)
+                .to_owned();
             let theme = self.window.theme.get();
             div()
                 .flex()
@@ -114,7 +119,7 @@ impl Workspace {
                             v.debug_selector(|| "dismiss-session-notice".into())
                         })
                         .flex_shrink_0()
-                        .aria_label(text::DISMISS_NOTICE)
+                        .aria_label(t(text::DISMISS_NOTICE))
                         .text_color(theme.palette().secondary)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notices.dismiss();
@@ -216,14 +221,14 @@ impl Workspace {
                                             ))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(p.text)
-                                            .child(text::NOTICES),
+                                            .child(t(text::NOTICES)),
                                     )
                                     .child(
                                         ui::control("close-notices", "×", theme, true)
                                             .when(cfg!(test), |v| {
                                                 v.debug_selector(|| "close-notices".into())
                                             })
-                                            .aria_label(text::CLOSE_NOTICES)
+                                            .aria_label(t(text::CLOSE_NOTICES))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.close_notices(window, cx);
                                             })),
@@ -252,32 +257,20 @@ impl Workspace {
         let version = banner.version.clone();
         let compact = self.sidebar.width() < 220.;
         let (title, detail) = match banner.kind {
-            BannerKind::Available => (
-                text::UPDATE_AVAILABLE.to_string(),
-                text::available_detail(&version),
-            ),
+            BannerKind::Available => (t(text::UPDATE_AVAILABLE), text::available_detail(&version)),
             BannerKind::Downloading => match state.percent() {
-                Some(100) => (
-                    text::PREPARING_UPDATE.to_string(),
-                    text::available_detail(&version),
-                ),
+                Some(100) => (t(text::PREPARING_UPDATE), text::available_detail(&version)),
                 Some(percent) => (
-                    text::DOWNLOADING_UPDATE.to_string(),
+                    t(text::DOWNLOADING_UPDATE),
                     text::downloading_detail(&version, percent),
                 ),
                 None => (
-                    text::DOWNLOADING_UPDATE.to_string(),
+                    t(text::DOWNLOADING_UPDATE),
                     text::available_detail(&version),
                 ),
             },
-            BannerKind::Ready => (
-                text::UPDATE_READY.to_string(),
-                text::ready_detail(&version, compact),
-            ),
-            BannerKind::Failed => (
-                text::UPDATE_FAILED.to_string(),
-                text::failed_detail(&version),
-            ),
+            BannerKind::Ready => (t(text::UPDATE_READY), text::ready_detail(&version, compact)),
+            BannerKind::Failed => (t(text::UPDATE_FAILED), text::failed_detail(&version)),
             BannerKind::Updated => unreachable!(),
         };
         let ready = banner.kind == BannerKind::Ready;
@@ -289,7 +282,7 @@ impl Workspace {
         let action = ui::focus_ring("update-banner", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "update-banner".into()))
             .role(gpui::Role::Button)
-            .aria_label(text::card_label(&title, &detail))
+            .aria_label(text::card_label(title, &detail))
             .key_context("UiControl")
             .tab_index(0)
             .flex_1()
@@ -350,7 +343,7 @@ impl Workspace {
             .when(cfg!(test), |v| {
                 v.debug_selector(|| "dismiss-update-banner".into())
             })
-            .aria_label(text::DISMISS_UPDATE)
+            .aria_label(t(text::DISMISS_UPDATE))
             .size(px(24.))
             .text_color(p.header_muted)
             .on_click(|event, window, cx| {

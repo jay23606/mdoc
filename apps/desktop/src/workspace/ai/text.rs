@@ -2,6 +2,7 @@
 //! prompt and activity, deliveries' notifications and badge, Ask and the
 //! companion's states is a constant or a function here, with its counts
 //! worded only here.
+use crate::i18n::phrase;
 use std::fmt::Display;
 
 // The AI project.
@@ -9,10 +10,12 @@ use std::fmt::Display;
 /// The indicator's label, and the Project page's AI line.
 pub(crate) const SHARED_WITH_AI_APPS: &str = "Shared with AI apps";
 /// The indicator's heading.
-pub(crate) const SHARED_WITH_AI_APPS_HEADING: &str = "SHARED WITH AI APPS";
+pub(crate) fn shared_heading() -> String {
+    crate::i18n::t(SHARED_WITH_AI_APPS).to_uppercase()
+}
 /// The indicator's control that opens Project `name`.
 pub(crate) fn open_project(name: impl Display) -> String {
-    format!("Open {name}")
+    crate::i18n::phrase("Open {name}", &[("name", &name)])
 }
 /// The indicator's and the Project page's control that ends the share.
 pub(crate) const STOP_SHARING: &str = "Stop sharing";
@@ -31,7 +34,7 @@ pub(crate) fn could_not_share(error: impl Display) -> String {
 
 /// The prompt's title: AI app `app` asked.
 pub(crate) fn asked_for_documents(app: impl Display) -> String {
-    format!("{app} asked for documents")
+    crate::i18n::phrase("{app} asked for documents", &[("app", &app)])
 }
 /// The prompt's question.
 pub(crate) const SHARE_A_PROJECT: &str =
@@ -45,13 +48,19 @@ pub(crate) const SHARE: &str = "Share";
 
 /// The activity when it can't be read, with `error`.
 pub(crate) fn activity_unreadable(error: impl Display) -> String {
-    format!("The AI activity can't be read. {error}")
+    crate::i18n::phrase(
+        "The AI activity can't be read. {error}",
+        &[("error", &error)],
+    )
 }
 /// The activity with nothing in it.
 pub(crate) const NO_ACTIVITY: &str = "No AI app has read this Project yet.";
 /// Under the activity when only the newest `shown` of `total` show.
 pub(crate) fn showing_newest(shown: usize, total: usize) -> String {
-    format!("Showing the newest {shown} of {total}.")
+    crate::i18n::phrase(
+        "Showing the newest {shown} of {total}.",
+        &[("shown", &shown), ("total", &total)],
+    )
 }
 /// A title in the activity, quoted.
 pub(crate) fn quoted(title: impl Display) -> String {
@@ -63,33 +72,48 @@ pub(crate) const SEPARATOR: &str = " · ";
 pub(crate) const A_DELETED_DOCUMENT: &str = "a deleted document";
 /// After a read document's title: which part was read.
 pub(crate) fn part(part: impl Display) -> String {
-    format!(" · part {part}")
+    format!(
+        "{SEPARATOR}{}",
+        crate::i18n::phrase("part {part}", &[("part", &part)])
+    )
 }
 /// `app` read `document` (`part`, from [`part`], or empty).
 pub(crate) fn read(app: impl Display, document: impl Display, part: impl Display) -> String {
-    format!("{app} read {document}{part}")
+    crate::i18n::phrase(
+        "{app} read {document}{part}",
+        &[("app", &app), ("document", &document), ("part", &part)],
+    )
 }
 /// `app` delivered a document, `title` quoted.
 pub(crate) fn delivered_document(app: impl Display, title: impl Display) -> String {
-    format!("{app} delivered {title} as a document")
+    crate::i18n::phrase(
+        "{app} delivered {title} as a document",
+        &[("app", &app), ("title", &title)],
+    )
 }
 /// `app` delivered a document that is gone.
 pub(crate) fn delivered_deleted_document(app: impl Display) -> String {
-    format!("{app} delivered a deleted document")
+    crate::i18n::phrase("{app} delivered a deleted document", &[("app", &app)])
 }
 /// `app` delivered a reply, `title` quoted.
 pub(crate) fn delivered_reply(app: impl Display, title: impl Display) -> String {
-    format!("{app} delivered a reply {title}")
+    crate::i18n::phrase(
+        "{app} delivered a reply {title}",
+        &[("app", &app), ("title", &title)],
+    )
 }
 /// `app` delivered a reply that is gone.
 pub(crate) fn delivered_deleted_reply(app: impl Display) -> String {
-    format!("{app} delivered a deleted reply")
+    crate::i18n::phrase("{app} delivered a deleted reply", &[("app", &app)])
 }
 /// The documents a delivery was made from: `first`, and `more` others.
 pub(crate) fn from_documents(first: impl Display, more: usize) -> String {
     match more {
-        0 => format!("from {first}"),
-        more => format!("from {first} and {more} more"),
+        0 => crate::i18n::phrase("from {first}", &[("first", &first)]),
+        more => crate::i18n::phrase(
+            "from {first} and {more} more",
+            &[("first", &first), ("more", &more)],
+        ),
     }
 }
 
@@ -99,19 +123,22 @@ pub(crate) fn from_documents(first: impl Display, more: usize) -> String {
 pub(crate) const AN_AI_APP: &str = "An AI app";
 /// A delivered reply's notification title.
 pub(crate) fn sent_a_reply(app: impl Display) -> String {
-    format!("{app} sent a reply")
+    phrase("{app} sent a reply", &[("app", &app)])
 }
 /// A delivered reply's notification text.
 pub(crate) const OPEN_TO_READ: &str = "Open it in mdoc to read it with the names restored.";
 /// A delivered document's notification title.
 pub(crate) fn sent_a_document(app: impl Display) -> String {
-    format!("{app} sent a document")
+    phrase("{app} sent a document", &[("app", &app)])
 }
 /// A delivered document's notification text.
 pub(crate) const OPEN_TO_REVIEW: &str = "Open it in mdoc to review it.";
 /// A review request's notification title, for the document `label`.
 pub(crate) fn asked_for(app: impl Display, label: impl Display) -> String {
-    format!("{app} asked for \u{201c}{label}\u{201d}")
+    phrase(
+        "{from} asked for “{label}”",
+        &[("from", &app), ("label", &label)],
+    )
 }
 /// A review request's notification text.
 pub(crate) const NEEDS_REVIEW_FIRST: &str =
@@ -122,11 +149,14 @@ pub(crate) const REPLY_DELETED: &str = "That AI reply was deleted.";
 pub(crate) const DOCUMENT_DELETED: &str = "That document was deleted.";
 /// The badge's label: `count` arrivals not opened yet.
 pub(crate) fn new_from_ai_apps(count: usize) -> String {
-    format!("{count} new from AI apps, open the newest")
+    phrase(
+        "{count} new from AI apps, open the newest",
+        &[("count", &count)],
+    )
 }
 /// The badge's text.
 pub(crate) fn new_count(count: usize) -> String {
-    format!("{count} new")
+    phrase("{count} new", &[("count", &count)])
 }
 
 // Ask.
@@ -137,7 +167,10 @@ pub(crate) fn ask_choice_not_saved(error: impl Display) -> String {
 }
 /// The notice when Ask failed with `error`.
 pub(crate) fn could_not_ask(error: impl Display) -> String {
-    format!("Could not ask about the document. {error}")
+    phrase(
+        "Could not ask about the document. {error}",
+        &[("error", &error)],
+    )
 }
 /// The Project page's control beside Ask.
 pub(crate) const MORE_WAYS_TO_ASK: &str = "More ways to ask";

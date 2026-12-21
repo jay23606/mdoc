@@ -3,8 +3,18 @@
 //! parent controller.
 use super::text;
 use super::{Popup, ReviewUi};
+pub(super) use crate::i18n::localized;
+use crate::i18n::t;
 use crate::{document::DocumentView, ui};
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
+
+pub(super) fn counted(
+    key: &'static str,
+    n: usize,
+    english: impl FnOnce(usize) -> String,
+) -> String {
+    localized(key, &[("n", &n)], || english(n))
+}
 
 impl ReviewUi {
     pub(super) fn reveal_popup_control(
@@ -68,7 +78,7 @@ impl DocumentView {
                 Some(_) => v.w(px(112.)),
                 None => v.min_w(px(112.)),
             })
-            .whitespace_nowrap()
+            .truncate()
             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
             .text_color(theme.pdf_style().header_muted)
             .child(stage.text.clone());
@@ -88,7 +98,11 @@ impl DocumentView {
                 })
                 .group("scan-status")
                 .role(gpui::Role::Button)
-                .aria_label(text::cancel_pseudonymization(&stage.text))
+                .aria_label(localized(
+                    "{stage} Cancel pseudonymization",
+                    &[("stage", &stage.text)],
+                    || text::cancel_pseudonymization(&stage.text),
+                ))
                 .tab_index(0)
                 .relative()
                 .ml_1()
@@ -125,7 +139,7 @@ impl DocumentView {
                         .text_color(palette.header_fg)
                         .opacity(0.)
                         .group_hover("scan-status", |s| s.opacity(1.))
-                        .child(crate::ui::text::CANCEL),
+                        .child(t(crate::ui::text::CANCEL)),
                 )
                 .into_any_element(),
         )
@@ -190,9 +204,15 @@ pub(super) fn scan_stage(elapsed: f32, (done, windows): (usize, usize)) -> ScanS
     const STAGES: [&str; 4] = text::SCAN_STAGES;
     const SLOT: f32 = 1.8;
     if windows > 1 {
+        let window = (done + 1).min(windows);
         return ScanStage {
             key: STAGES.len(),
-            text: text::finding_names_of((done + 1).min(windows), windows).into(),
+            text: localized(
+                "Finding names… {done} of {windows}",
+                &[("done", &window), ("windows", &windows)],
+                || text::finding_names_of(window, windows),
+            )
+            .into(),
             fade: None,
         };
     }
@@ -203,11 +223,11 @@ pub(super) fn scan_stage(elapsed: f32, (done, windows): (usize, usize)) -> ScanS
     } else {
         STAGES.len() - 2 + (slot - STAGES.len()) % 2
     };
-    let t = (elapsed % SLOT) / SLOT;
+    let progress = (elapsed % SLOT) / SLOT;
     let fade = 0.12;
     ScanStage {
         key,
-        text: STAGES[key].into(),
-        fade: Some((t / fade).min((1. - t) / fade).clamp(0., 1.)),
+        text: t(STAGES[key]).into(),
+        fade: Some((progress / fade).min((1. - progress) / fade).clamp(0., 1.)),
     }
 }

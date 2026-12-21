@@ -3,7 +3,7 @@
 //! ready rows, the preview of two wrapped lines with alias chips, and the
 //! meta line "5 min ago · 1,297 words · 24 replaced". A row that is not
 //! ready starts its meta line with its state, so the title keeps its room,
-//! and has its step's button where Copy for AI would be.
+//! and puts long translated replacement actions on their own line.
 
 use super::ShelfRows;
 use crate::{
@@ -41,12 +41,35 @@ const BUTTON_SIZE: f32 = crate::ui::tokens::TEXT_SMALL;
 const HEADER_GAP: f32 = 6.;
 const ROW_INNER_GAP: f32 = 3.;
 
+// This action includes the number of proposals. Keep the title legible
+// even with the longer translated labels. The popup sizes itself before
+// text measurement, so layout and fitting must agree without a Window.
+fn separate_step(document: &ShelfDocument) -> bool {
+    matches!(
+        document.step(),
+        Some(crate::review::refusal::Step::ReplaceAndCopy(_))
+    ) && crate::i18n::Language::active() != crate::i18n::Language::default()
+}
+
+// A translated refusal can fill the width of the shelf on its own.
+fn separate_state(document: &ShelfDocument) -> bool {
+    !document.readiness.is_ready()
+        && crate::i18n::Language::active() != crate::i18n::Language::default()
+}
+
 /// A row's height: a ready row with prose shows its two preview lines.
 pub(super) fn height(document: &ShelfDocument) -> f32 {
-    if document.readiness.is_ready() && document.preview.is_some() {
+    let base = if document.readiness.is_ready() && document.preview.is_some() {
         READY_ROW
+    } else if separate_step(document) {
+        WAITING_ROW + ui::tokens::SMALL_BUTTON + ROW_INNER_GAP
     } else {
         WAITING_ROW
+    };
+    if separate_state(document) {
+        base + META_LINE + ROW_INNER_GAP
+    } else {
+        base
     }
 }
 
@@ -164,7 +187,16 @@ fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window) -> f32
 /// The width a step's button takes: its label, padding and border.
 fn step_width(document: &ShelfDocument, window: &Window) -> Option<f32> {
     let label = document.step()?.label();
-    Some((text_width(&label, BUTTON_SIZE, FontWeight::NORMAL, window) + 2. * 8. + 2.).ceil())
+    Some(
+        (text_width(
+            &label,
+            ui::tokens::text(BUTTON_SIZE).as_f32(),
+            FontWeight::NORMAL,
+            window,
+        ) + 2. * 8.
+            + 2.)
+            .ceil(),
+    )
 }
 
 /// `title` as the row draws it, measured, and its width: whole when it
@@ -175,8 +207,18 @@ pub(crate) fn fit_title(document: &ShelfDocument, window: &Window) -> (String, f
         room -= PROJECT_LABEL_MIN + HEADER_GAP;
     }
     if document.readiness.is_ready() {
-        room -= COPY_BUTTON + HEADER_GAP;
-    } else if let Some(width) = step_width(document, window) {
+        let copy = crate::i18n::t(text::COPY_FOR_AI);
+        let width = (text_width(
+            copy,
+            ui::tokens::text(BUTTON_SIZE).as_f32(),
+            FontWeight::NORMAL,
+            window,
+        ) + 18.)
+            .ceil();
+        room -= COPY_BUTTON.max(width) + HEADER_GAP;
+    } else if !separate_step(document)
+        && let Some(width) = step_width(document, window)
+    {
         room -= width + HEADER_GAP;
     }
     let title = document.display_title();
@@ -332,7 +374,7 @@ impl ShelfRows {
                         ui::small_button(
                             ui::focus_ring(("shelf-copy", index), theme)
                                 .role(gpui::Role::Button)
-                                .aria_label(text::COPY_FOR_AI)
+                                .aria_label(crate::i18n::t(text::COPY_FOR_AI))
                                 .key_context("UiControl")
                                 .tab_stop(true),
                             theme,
@@ -341,32 +383,40 @@ impl ShelfRows {
                         p.header_fg,
                         theme,
                     )
-                    .child(ui::copy_label(copied, text::COPY_FOR_AI))
+                    .whitespace_nowrap()
+                    .child(crate::i18n::t(ui::copy_label(copied, text::COPY_FOR_AI)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.copy(index, window, cx);
                     })),
                 )
-            })
-            .when_some(step, |header, step| {
-                let label = step.label();
-                header.child(
-                    ui::small_button(
-                        ui::focus_ring(("shelf-step", index), theme)
-                            .track_focus(&self.steps[index])
-                            .role(gpui::Role::Button)
-                            .aria_label(label.clone())
-                            .key_context("UiControl"),
-                        theme,
-                    )
-                    .text_color(p.header_fg)
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.step(index, cx);
-                    })),
-                )
             });
+        let action = step.map(|step| {
+            let label = step.label();
+            ui::small_button(
+                ui::focus_ring(("shelf-step", index), theme)
+                    .track_focus(&self.steps[index])
+                    .role(gpui::Role::Button)
+                    .aria_label(label.clone())
+                    .key_context("UiControl"),
+                theme,
+            )
+            .whitespace_nowrap()
+            .text_color(p.header_fg)
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.step(index, cx);
+            }))
+        });
+        let (header, below) = if separate_step(document) {
+            (
+                header,
+                action.map(|button| div().flex().justify_end().child(button)),
+            )
+        } else {
+            (header.children(action), None)
+        };
         let fitted = self.fitted.get(index).and_then(Option::as_ref);
         let preview = fitted.filter(|_| ready).map(|preview| {
             div()
@@ -423,6 +473,23 @@ impl ShelfRows {
         if count.is_some() {
             meta.push_str(" · ");
         }
+        let state = (!ready).then(|| {
+            let state = document.state();
+            let state = if refused {
+                text::not_copied(state)
+            } else {
+                state
+            };
+            label(state, theme.proposed()).mr(px(6.))
+        });
+        let (above, inline) = if separate_state(document) {
+            (
+                state.map(|badge| div().h(px(META_LINE)).flex().items_center().child(badge)),
+                None,
+            )
+        } else {
+            (None, state)
+        };
         let meta = div()
             .h(px(META_LINE))
             .flex()
@@ -433,17 +500,9 @@ impl ShelfRows {
             .whitespace_nowrap()
             // Listed ready, gone or kept from AI by the time it was asked.
             .when(ready && refused, |line| {
-                line.child(label(text::NOT_COPIED, theme.proposed()).mr(px(6.)))
+                line.child(label(crate::i18n::t(text::NOT_COPIED), theme.proposed()).mr(px(6.)))
             })
-            .when(!ready, |line| {
-                let state = document.state();
-                let state = if refused {
-                    text::not_copied(state)
-                } else {
-                    state
-                };
-                line.child(label(state, theme.proposed()).mr(px(6.)))
-            })
+            .children(inline)
             .child(meta)
             .children(count);
         ui::focus_ring(("shelf-row", index), theme)
@@ -463,7 +522,9 @@ impl ShelfRows {
             .hover(move |s| s.bg(theme.palette().hover))
             .child(header)
             .children(preview)
+            .children(above)
             .child(meta)
+            .children(below)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {

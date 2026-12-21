@@ -100,13 +100,14 @@ pub fn setup_progress(
 ) -> gpui::Div {
     let (received, total) = state.overall();
     let label = if cancelling {
-        super::text::CANCELLING.to_owned()
+        crate::i18n::t(super::text::CANCELLING).to_owned()
     } else if state.downloading() {
         super::text::downloading((received * 100).checked_div(total).unwrap_or(0))
     } else if state.phase.is_empty() {
-        super::text::PREPARING.to_owned()
+        crate::i18n::t(super::text::PREPARING).to_owned()
     } else {
-        format!("{}…", state.phase.trim_end_matches('…'))
+        let phase = state.phase.trim_end_matches('…');
+        format!("{}…", crate::i18n::translation(phase).unwrap_or(phase))
     };
     div()
         .flex()
@@ -151,9 +152,11 @@ pub fn guide_strip(
     theme: Theme,
 ) -> (gpui::Stateful<gpui::Div>, super::Control) {
     let p = theme.pdf_style();
+    // Let the action move below the guide before the text collapses.
     let strip = div()
         .id(id)
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .px_3()
@@ -162,13 +165,20 @@ pub fn guide_strip(
         .bg(p.placeholder_bg)
         .text_size(super::tokens::text(super::tokens::TEXT_SMALL))
         .text_color(p.header_muted)
-        .child(div().flex_1().min_w_0().child(words));
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_basis(px(160.))
+                .min_w_0()
+                .child(words),
+        );
     let next = super::primary_button(
         gpui::SharedString::from(format!("{id}-next")),
         format!("{action} →"),
         theme,
         true,
     )
+    .max_w(gpui::relative(1.))
     .text_size(super::tokens::text(super::tokens::TEXT_BODY));
     (strip, next)
 }

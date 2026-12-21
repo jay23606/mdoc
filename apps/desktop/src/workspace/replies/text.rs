@@ -1,6 +1,7 @@
 //! Saved replies' words: each string a user reads of saving an AI reply
 //! and of the Reply page is a constant or a function here, with its counts
 //! worded only here.
+use crate::i18n::{phrase, translation};
 use std::fmt::Display;
 
 // Saving.
@@ -22,15 +23,18 @@ pub(crate) fn reply_to(title: impl Display) -> String {
 pub(crate) const DOCUMENT_NAMES_UNSAVED: &str = "its document's names are not saved yet";
 /// Why a reply was not saved: its document's write failed with `error`.
 pub(crate) fn document_not_saved_first(error: impl Display) -> String {
-    format!("its document could not be saved first: {error}")
+    phrase(
+        "its document could not be saved first: {error}",
+        &[("error", &error)],
+    )
 }
 /// Why a pasted reply was not saved, `why`, and what to do.
 pub(crate) fn paste_it_again(why: impl Display) -> String {
-    format!("{why}. Paste it again")
+    phrase("{why}. Paste it again", &[("why", &why)])
 }
 /// The notice when a reply could not be saved, and why (`why`).
 pub(crate) fn could_not_save(why: impl Display) -> String {
-    format!("Could not save the AI reply: {why}.")
+    phrase("Could not save the AI reply: {why}.", &[("why", &why)])
 }
 
 // Promote to Document.
@@ -39,20 +43,20 @@ pub(crate) fn could_not_save(why: impl Display) -> String {
 pub(crate) const INVALID_ID: &str = "Invalid id.";
 /// The notice when Promote failed with `error`.
 pub(crate) fn could_not_promote(error: impl Display) -> String {
-    format!("Could not promote the AI reply: {error}.")
+    phrase(
+        "Could not promote the AI reply: {error}.",
+        &[("error", &error)],
+    )
 }
 
 // Delete.
 
-/// The reply the delete question names when its title is unknown.
-pub(crate) const THIS_REPLY: &str = "this reply";
-/// A reply's title in the delete question, quoted.
-pub(crate) fn quoted(title: impl Display) -> String {
-    format!("“{title}”")
-}
-/// The delete question, for `title` (from [`quoted`] or [`THIS_REPLY`]).
-pub(crate) fn delete_title(title: impl Display) -> String {
-    format!("Delete {title}?")
+/// Use a complete question when the reply's title is unavailable.
+pub(crate) fn delete_title(title: Option<&str>) -> String {
+    match title {
+        Some(title) => phrase("Delete “{title}”?", &[("title", &title)]),
+        None => crate::i18n::t("Delete this reply?").into(),
+    }
 }
 /// The delete question's detail.
 pub(crate) const DELETE_DETAIL: &str =
@@ -61,7 +65,10 @@ pub(crate) const DELETE_DETAIL: &str =
 pub(crate) const DELETE: &str = "Delete";
 /// The notice when the delete failed with `error`.
 pub(crate) fn could_not_delete(error: impl Display) -> String {
-    format!("Could not delete the AI reply: {error}")
+    phrase(
+        "Could not delete the AI reply: {error}",
+        &[("error", &error)],
+    )
 }
 
 // The Reply page.
@@ -70,16 +77,23 @@ pub(crate) fn could_not_delete(error: impl Display) -> String {
 pub(crate) const AI_REPLY: &str = "AI reply";
 /// The page when its reply can't be read, with `error`.
 pub(crate) fn cant_be_opened(error: impl Display) -> String {
-    format!("This reply can't be opened: {error}")
+    phrase("This reply can't be opened: {error}", &[("error", &error)])
 }
 /// The place of a reply whose document is Unfiled.
 pub(crate) const UNFILED: &str = "Unfiled";
 /// The place of a reply in Project `place`.
 pub(crate) fn in_project(place: impl Display) -> String {
-    format!("Project “{place}”")
+    phrase("Project “{name}”", &[("name", &place)])
 }
 /// The summary: `values` restored, `unrecognized` not.
 pub(crate) fn restored(values: usize, unrecognized: usize) -> String {
+    let key = "{restored} values restored · {unrecognized} unrecognized";
+    if translation(key).is_some() {
+        return phrase(
+            key,
+            &[("restored", &values), ("unrecognized", &unrecognized)],
+        );
+    }
     format!(
         "{values} {} restored · {} unrecognized",
         if values == 1 { "value" } else { "values" },
@@ -101,7 +115,7 @@ pub(crate) const DELETE_REPLY: &str = "Delete Reply…";
 pub(crate) const FROM_A_DOCUMENT: &str = "From a document";
 /// Where a reply came from: document `title`.
 pub(crate) fn from_document(title: impl Display) -> String {
-    format!("From “{title}”")
+    phrase("From “{title}”", &[("title", &title)])
 }
 /// Where a reply came from: its Project.
 pub(crate) const FROM_THE_PROJECT: &str = "From the Project";
@@ -110,7 +124,7 @@ pub(crate) const FROM_THE_PROJECT: &str = "From the Project";
 
 /// The menu's question about `alias`.
 pub(crate) fn who_is(alias: impl Display) -> String {
-    format!("Who is {alias} in this reply?")
+    phrase("Who is {alias} in this reply?", &[("alias", &alias)])
 }
 /// The menu when its reply's place has no name to give.
 pub(crate) const NO_NAMES_TO_CHOOSE: &str = "No names to choose from here.";
@@ -118,5 +132,8 @@ pub(crate) const NO_NAMES_TO_CHOOSE: &str = "No names to choose from here.";
 pub(crate) const LEAVE_UNRESOLVED: &str = "Leave unresolved";
 /// The notice when the name could not be given, with `error`.
 pub(crate) fn could_not_assign(error: impl Display) -> String {
-    format!("Could not give the name in this reply: {error}")
+    phrase(
+        "Could not give the name in this reply: {error}",
+        &[("error", &error)],
+    )
 }

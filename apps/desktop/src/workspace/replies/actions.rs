@@ -29,7 +29,8 @@ impl Workspace {
             // A pasted document becomes one at its first write; the box's
             // reply is saved with the next change after that.
             if open {
-                self.notices.post(text::NOT_IN_MDOC_OPEN.to_string());
+                self.notices
+                    .post(crate::i18n::t(text::NOT_IN_MDOC_OPEN).to_string());
                 cx.notify();
             }
             return;
@@ -53,14 +54,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self.tab_document(tab, cx) else {
-            self.notices.post(text::NOT_IN_MDOC_PASTE.to_string());
+            self.notices
+                .post(crate::i18n::t(text::NOT_IN_MDOC_PASTE).to_string());
             cx.notify();
             return;
         };
         // Its aliases are the document's as it shows them; a move waiting
         // to run would read them in another mapping.
         if self.projects.moving.contains(&document) {
-            self.notices.post(text::MOVING.to_string());
+            self.notices.post(crate::i18n::t(text::MOVING).to_string());
             cx.notify();
             return;
         }
@@ -107,7 +109,8 @@ impl Workspace {
     fn names_unsaved(&self, tab: u64, cx: &Context<Self>) -> Option<&'static str> {
         let view = self.tab_view(tab)?;
         let view = view.read(cx);
-        view.unsaved(cx).then_some(text::DOCUMENT_NAMES_UNSAVED)
+        view.unsaved(cx)
+            .then_some(crate::i18n::t(text::DOCUMENT_NAMES_UNSAVED))
     }
 
     /// Save a reply at the head of the writer's queue, after what its
@@ -394,7 +397,7 @@ impl Workspace {
         let theme = self.window.theme.get();
         let scroll = gpui::ScrollHandle::new();
         let editor = cx.new(|cx| {
-            let mut editor = mdoc_editor::EditorState::new(window, cx);
+            let mut editor = crate::document::new_editor(window, cx);
             editor.set_markdown_style(style::markdown_style(theme), cx);
             editor.set_read_only(true, cx);
             editor.set_autoscroll(scroll.clone());
@@ -672,7 +675,8 @@ impl Workspace {
                 }
             }
             Err(error) => {
-                self.notices.post(text::could_not_promote(error));
+                self.notices
+                    .post(text::could_not_promote(crate::i18n::message(error)));
             }
         }
         cx.notify();
@@ -690,11 +694,11 @@ impl Workspace {
         };
         let title = (vault.replies().into_iter())
             .find(|reply| reply.id == id)
-            .map_or_else(|| text::THIS_REPLY.to_string(), |r| text::quoted(&r.title));
+            .map(|r| r.title);
         let answer = crate::ui::confirm_dialog::ask(
             PromptLevel::Critical,
-            &text::delete_title(title),
-            Some(text::DELETE_DETAIL),
+            &text::delete_title(title.as_deref()),
+            Some(crate::i18n::t(text::DELETE_DETAIL)),
             &[text::DELETE, crate::ui::text::CANCEL],
             window,
             cx,

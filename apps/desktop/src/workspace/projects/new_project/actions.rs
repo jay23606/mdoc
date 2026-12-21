@@ -3,6 +3,7 @@
 
 use super::state::unused_name;
 use super::{NewProjectJob, NewProjectSheet};
+use crate::i18n::localized;
 use crate::ui::text_field::{SearchInput, SearchInputEvent};
 use crate::workspace::projects::text;
 use crate::workspace::{
@@ -138,7 +139,11 @@ impl Workspace {
             // The sheet has gone: the bell opens with the reason, even if
             // it was closed over an earlier notice.
             Err(error) => {
-                let effect = self.notices.post_now(text::could_not_create(&name, &error));
+                let effect = self.notices.post_now(localized(
+                    "Could not create “{name}”: {error}",
+                    &[("name", &name), ("error", &error)],
+                    || text::could_not_create(&name, &error),
+                ));
                 self.carry_out_notices(effect);
             }
         }

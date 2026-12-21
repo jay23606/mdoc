@@ -4,6 +4,7 @@
 
 use super::state::{Place, Segment};
 use super::{ProjectPage, header_control};
+use crate::i18n::localized;
 use crate::names::{NameError, NameId, Names};
 use crate::ui::text_field::{SearchInput, SearchInputEvent};
 use crate::workspace::ProjectLink;
@@ -103,7 +104,7 @@ impl Workspace {
             gpui::PromptLevel::Critical,
             &text::forget_identity_question(&aliases),
             Some(&text::forget_identity_detail(aliases.len(), changed)),
-            &[text::FORGET_IDENTITY, crate::ui::text::CANCEL],
+            &[text::forget_button(aliases.len()), crate::ui::text::CANCEL],
             window,
             cx,
         );
@@ -378,7 +379,12 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: true,
-                prompt: Some(text::add_to_curly(&name).into()),
+                prompt: Some(
+                    localized("Add to “{name}”", &[("name", &name)], || {
+                        text::add_to_curly(&name)
+                    })
+                    .into(),
+                ),
             },
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -386,7 +392,11 @@ impl Workspace {
                 Ok(Some(paths)) => paths,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.notices.post(text::chooser_did_not_show(&error));
+                        this.notices.post(localized(
+                            "Could not show the file chooser: {error}",
+                            &[("error", &error)],
+                            || text::chooser_did_not_show(&error),
+                        ));
                         cx.notify();
                     });
                     return;

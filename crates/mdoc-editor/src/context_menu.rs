@@ -177,6 +177,18 @@ impl EditorState {
         self.menu_choice(row, label, cx, run)
     }
 
+    /// Plain command rows share one translated name for display and accessibility.
+    fn command_row(
+        &self,
+        id: &'static str,
+        key: &'static str,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let label = self.ui_label(key);
+        self.menu_row(id, label.clone(), cx, run).child(label)
+    }
+
     /// A row the keys can stand on, outlined there and scrolled into view.
     fn focus_row(&self, id: ElementId, cx: &mut Context<Self>) -> Stateful<Div> {
         let look = self.menu_look();
@@ -274,8 +286,9 @@ impl EditorState {
             });
             cx.notify();
         };
+        let label = self.ui_label(label);
         self.focus_row(id.into(), cx)
-            .aria_label(label)
+            .aria_label(label.clone())
             .aria_expanded(open)
             .when(open, |s| s.bg(look.hover))
             .flex()
@@ -310,10 +323,11 @@ impl EditorState {
     /// The host's selection action as the first right-click item.
     fn selection_action_item(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let action = self.live_selection_action()?.clone();
+        let label = self.ui_label(action.menu_label);
         let muted = self.menu_look().fg.opacity(0.55);
         let id = "menu-selection-action";
         let row = match action.disabled {
-            None => self.menu_row(id, action.menu_label.clone(), cx, |_, _, cx| {
+            None => self.menu_row(id, label.clone(), cx, |_, _, cx| {
                 cx.emit(EditorEvent::SelectionAction);
             }),
             Some(_) => (div().id(id).flex_shrink_0())
@@ -331,7 +345,7 @@ impl EditorState {
                         .items_center()
                         .justify_between()
                         .gap(px(16.))
-                        .child(action.menu_label)
+                        .child(label)
                         .child(
                             div()
                                 .text_size(px(11.))
@@ -339,7 +353,11 @@ impl EditorState {
                                 .child(action.shortcut),
                         ),
                 )
-                .children((action.disabled).map(|reason| div().text_size(px(11.)).child(reason))),
+                .children(
+                    action
+                        .disabled
+                        .map(|reason| div().text_size(px(11.)).child(self.ui_label(reason))),
+                ),
         )
     }
 
@@ -390,6 +408,7 @@ impl EditorState {
         ];
         let buttons: Vec<_> = (formats.into_iter().enumerate())
             .map(|(i, (id, sign, label, on, run))| {
+                let label = self.ui_label(label);
                 self.menu_choice(div().id(id).role(Role::Button), label, cx, run)
                     .track_focus(&self.menu_focus.formats[i])
                     .w(px(28.))
@@ -444,7 +463,8 @@ impl EditorState {
         (TurnKind::ALL.iter().enumerate())
             .map(|(i, &kind)| {
                 let tick = if kind == now { "\u{2713}" } else { "" };
-                self.menu_row(("turn-kind", i), kind.label(), cx, move |editor, _, cx| {
+                let label = self.ui_label(kind.label());
+                self.menu_row(("turn-kind", i), label.clone(), cx, move |editor, _, cx| {
                     editor.turn_into(kind, cx);
                 })
                 .flex()
@@ -452,7 +472,7 @@ impl EditorState {
                 .items_center()
                 .gap(px(6.))
                 .child(div().w(px(12.)).flex_shrink_0().child(tick))
-                .child(kind.label())
+                .child(label)
                 .into_any_element()
             })
             .collect()
@@ -503,6 +523,7 @@ impl EditorState {
             .map(|(i, label)| {
                 let word = word.clone();
                 let id = ("diagnostic-action", i);
+                let label = self.ui_label(label);
                 self.menu_row(id, label.clone(), cx, move |_, _, cx| {
                     cx.emit(EditorEvent::DiagnosticAction(i, word.clone()));
                 })
@@ -544,12 +565,12 @@ impl EditorState {
                 let cut = |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     editor.cut(&Cut, window, cx)
                 };
-                clipboard.push(self.menu_row("menu-cut", "Cut", cx, cut).child("Cut"));
+                clipboard.push(self.command_row("menu-cut", "Cut", cx, cut));
             }
             let copy = |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 editor.copy(&Copy, window, cx)
             };
-            clipboard.push(self.menu_row("menu-copy", "Copy", cx, copy).child("Copy"));
+            clipboard.push(self.command_row("menu-copy", "Copy", cx, copy));
             // The host's copy item, e.g. "Replace 2 and Copy".
             if let Some(action) = copy_action {
                 let label = action.label.clone();
@@ -579,21 +600,18 @@ impl EditorState {
             let copy = |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 editor.copy_markdown(window, cx)
             };
-            clipboard.push(self.menu_row("menu-copy-md", label, cx, copy).child(label));
+            clipboard.push(self.command_row("menu-copy-md", label, cx, copy));
         }
         if edits {
             let paste = |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 editor.paste(&Paste, window, cx)
             };
-            clipboard.push(
-                self.menu_row("menu-paste", "Paste", cx, paste)
-                    .child("Paste"),
-            );
+            clipboard.push(self.command_row("menu-paste", "Paste", cx, paste));
             if self.selected_link().is_some() || (has_sel && self.can_link()) {
                 let link = |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                     cx.emit(EditorEvent::EditLink)
                 };
-                clipboard.push(self.menu_row("menu-link", "Link…", cx, link).child("Link…"));
+                clipboard.push(self.command_row("menu-link", "Link…", cx, link));
             }
         }
         // In a table its own commands stand where Turn into would. A
@@ -688,7 +706,7 @@ impl EditorState {
                             .px(px(10.))
                             .py(px(7.))
                             .text_color(look.fg.opacity(0.55))
-                            .child(label)
+                            .child(self.ui_label(label))
                     }))
                     .children((count > 0 || status.is_some()).then(rule))
                     .children(has_words.then(|| group().children(word_rows)))
@@ -721,13 +739,13 @@ impl EditorState {
         let delete = move |editor: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             editor.delete_image_row(line, cx)
         };
-        let row = self.menu_row("image-menu-delete", label, cx, delete);
+        let row = self.command_row("image-menu-delete", label, cx, delete);
         let menu = self
             .menu_box("image-menu", cx)
             .min_w(px(140.))
             .overflow_hidden()
             .py(px(4.))
-            .child(row.child(label));
+            .child(row);
         Some(gpui::deferred(
             gpui::anchored()
                 .position(anchor)

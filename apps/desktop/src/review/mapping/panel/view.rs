@@ -1,7 +1,9 @@
 //! How the Replacements panel draws: its setup card, its header controls,
 //! the list and its footer.
 use super::{DropTarget, PanelDrag, PanelFilter, PanelMenu, ROW_HEIGHT, replacement_summary};
+use crate::i18n::{phrase, t};
 use crate::review::text::{self, SetupCopy};
+use crate::review::view::localized;
 use crate::{document::DocumentView, ui, ui::style};
 use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px, uniform_list};
 use mdoc_store::settings;
@@ -10,6 +12,36 @@ use std::ops::Range;
 /// The side panel's width range.
 const MIN_PANEL: f32 = 260.;
 const MAX_PANEL: f32 = 480.;
+
+fn panel_summary(
+    scanning: bool,
+    pending: usize,
+    applied: usize,
+    kept: usize,
+    doubts: usize,
+) -> String {
+    if crate::i18n::Language::active() == Default::default() {
+        return replacement_summary(scanning, pending, applied, kept, doubts);
+    }
+    if scanning {
+        return t("Scanning…").into();
+    }
+    let parts: Vec<_> = [
+        (pending, "{n} places to replace"),
+        (doubts, "{n} possible matches"),
+        (applied, "{n} places replaced"),
+        (kept, "{n} kept"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, key)| phrase(key, &[("n", &n)]))
+    .collect();
+    if parts.is_empty() {
+        t("Nothing to replace yet").into()
+    } else {
+        parts.join(" · ")
+    }
+}
 
 impl DocumentView {
     /// The panel while the selected model is missing: consent, progress and
@@ -42,8 +74,8 @@ impl DocumentView {
         let card = ui::state_card("pii-setup-card", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "pii-setup-card".into()))
             .max_w_full()
-            .child(ui::card_title(copy.title))
-            .child(ui::card_text(copy.text, theme));
+            .child(ui::card_title(t(copy.title)))
+            .child(ui::card_text(t(copy.text), theme));
         let card = if let Some(state) = progress {
             card.child(ui::setup_progress(
                 "pii-setup-progress",
@@ -55,7 +87,7 @@ impl DocumentView {
                 ui::card_actions().child(
                     crate::ui::action_control(
                         "cancel-pii-setup",
-                        crate::ui::text::CANCEL,
+                        t(crate::ui::text::CANCEL),
                         theme,
                         !cancelling,
                     )
@@ -76,7 +108,7 @@ impl DocumentView {
                         .child(
                             ui::primary_button(
                                 "pii-setup-primary",
-                                primary,
+                                t(primary),
                                 theme,
                                 idle || !needs_setup,
                             )
@@ -97,7 +129,7 @@ impl DocumentView {
                         .child(
                             crate::ui::action_control(
                                 "pii-setup-cancel",
-                                crate::ui::text::CANCEL,
+                                t(crate::ui::text::CANCEL),
                                 theme,
                                 true,
                             )
@@ -111,7 +143,7 @@ impl DocumentView {
                         .child(
                             ui::link_button(
                                 "choose-pii-model",
-                                ui::text::CHOOSE_MODEL,
+                                t(ui::text::CHOOSE_MODEL),
                                 theme,
                                 true,
                             )
@@ -126,7 +158,35 @@ impl DocumentView {
                         ),
                 )
         };
-        let note = copy.note;
+        let note = match model {
+            Some(m) if pending.total() > 0 => {
+                let mb = mdoc_import::model_download::megabytes(pending.total());
+                let key = if pending.resumed() {
+                    "{model} · {size} MB left to download"
+                } else {
+                    "{model} · {size}, once"
+                };
+                let size = if pending.resumed() {
+                    mb.to_string()
+                } else {
+                    phrase("{mb} MB", &[("mb", &mb)])
+                };
+                localized(
+                    key,
+                    &[
+                        ("model", &crate::app::models::short_name(m)),
+                        ("size", &size),
+                    ],
+                    || copy.note,
+                )
+            }
+            Some(m) => localized(
+                "{model} · runs on this computer",
+                &[("model", &crate::app::models::short_name(m))],
+                || copy.note,
+            ),
+            None => copy.note,
+        };
         ui::side_pane("identity-panel", theme)
             .when(cfg!(test), |v| v.debug_selector(|| "identity-panel".into()))
             .overflow_hidden()
@@ -165,7 +225,7 @@ impl DocumentView {
         };
         ui::header_icon(
             "replacement-expand-all",
-            label,
+            t(label),
             icon,
             self.theme.get(),
             false,
@@ -184,7 +244,9 @@ impl DocumentView {
         let theme = self.theme.get();
         let filter = self.pii.mapping.filter;
         let open = self.pii.mapping.panel_menu == Some(PanelMenu::Filter);
-        let label = text::show_filter(filter.label());
+        let label = localized("Show: {filter}", &[("filter", &t(filter.label()))], || {
+            text::show_filter(filter.label())
+        });
         let button = ui::header_icon_untipped(
             "replacement-filter",
             label.clone(),
@@ -241,7 +303,7 @@ impl DocumentView {
             .children(PanelFilter::ALL.into_iter().map(|option| {
                 self.menu_row(
                     SharedString::from(format!("replacement-filter-{}", option.label())),
-                    option.label(),
+                    t(option.label()),
                     "",
                     Some(option == filter),
                     true,
@@ -353,9 +415,9 @@ impl DocumentView {
         let busy = self.pii.scanning();
         // Names the Project knows are no search of this document.
         let find = if self.names_searched() {
-            text::RESCAN
+            t(text::RESCAN)
         } else {
-            crate::document::text::FIND_NAMES
+            t(crate::document::text::FIND_NAMES)
         };
         let pending = self.pii.review.remaining();
         let history = self.editor.read(cx).history_id();
@@ -364,15 +426,37 @@ impl DocumentView {
             .notice_visible()
             .then(|| {
                 if let Some((added, _)) = mapping.added_at(history) {
-                    Some((text::added(&added.original), crate::ui::text::CANCEL, true))
+                    Some((
+                        localized(
+                            "Added “{original}”",
+                            &[("original", &added.original)],
+                            || text::added(&added.original),
+                        ),
+                        t(crate::ui::text::CANCEL),
+                        true,
+                    ))
                 } else if let Some(kept) = mapping.kept_at(history) {
-                    Some((text::kept(kept), text::UNDO, false))
+                    Some((
+                        crate::review::view::counted("Kept {n}", kept, text::kept),
+                        t(text::UNDO),
+                        false,
+                    ))
                 } else if let Some(wording) = mapping.merged_at(history) {
-                    Some((text::merged_into(wording), text::UNDO, false))
+                    Some((
+                        localized("Merged into {wording}", &[("wording", &wording)], || {
+                            text::merged_into(wording)
+                        }),
+                        t(text::UNDO),
+                        false,
+                    ))
                 } else {
-                    mapping
-                        .applied_at(history)
-                        .map(|n| (text::applied(n), text::UNDO, false))
+                    mapping.applied_at(history).map(|n| {
+                        (
+                            crate::review::view::counted("Replaced {n}", n, text::applied),
+                            t(text::UNDO),
+                            false,
+                        )
+                    })
                 }
             })
             .flatten();
@@ -391,8 +475,7 @@ impl DocumentView {
         let kept = self.kept_mention_count(cx);
         let applied = self.pii.review.applied().len();
         let doubts = self.replacement_projection(cx).doubts;
-        let summary =
-            replacement_summary(busy, pending.saturating_sub(doubts), applied, kept, doubts);
+        let summary = panel_summary(busy, pending.saturating_sub(doubts), applied, kept, doubts);
         let search_focused =
             gpui::Focusable::focus_handle(mapping.search.read(cx), cx).is_focused(window);
         let upgrade = self.pii.review.applied().iter().any(|a| {
@@ -566,7 +649,7 @@ impl DocumentView {
                             div()
                                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                                 .text_color(palette.header_muted)
-                                .child(text::DROP_FOR_A_NEW_ALIAS),
+                                .child(t(text::DROP_FOR_A_NEW_ALIAS)),
                         )
                         .child(
                             div()
@@ -636,9 +719,9 @@ impl DocumentView {
                         .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                         .text_color(palette.header_muted)
                         .child(if searching {
-                            text::NO_MATCHING_REPLACEMENTS
+                            t(text::NO_MATCHING_REPLACEMENTS)
                         } else {
-                            text::NOTHING_FOUND
+                            t(text::NOTHING_FOUND)
                         })
                         .into_any_element()
                 };
@@ -677,7 +760,7 @@ impl DocumentView {
                                 v.child(
                                     ui::link_button(
                                         "apply-identity-map",
-                                        text::UPDATE_ALIASES,
+                                        t(text::UPDATE_ALIASES),
                                         theme,
                                         !busy,
                                     )
@@ -691,6 +774,7 @@ impl DocumentView {
                             })
                             .child(
                                 ui::link_button("review-rescan", find, theme, !busy)
+                                    .whitespace_nowrap()
                                     .when(cfg!(test), |v| {
                                         v.debug_selector(|| "review-rescan".into())
                                     })
@@ -741,7 +825,7 @@ impl DocumentView {
                             div()
                                 .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                                 .text_color(style::markdown_style(theme).alert_warning)
-                                .child(error),
+                                .child(crate::i18n::message(error)),
                         )
                     })
                     .children(self.project_names_section(cx))
@@ -749,7 +833,7 @@ impl DocumentView {
                         div()
                             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
                             .text_color(palette.header_muted)
-                            .child(text::REVIEW_FOR_MISSED_IDENTIFIERS),
+                            .child(t(text::REVIEW_FOR_MISSED_IDENTIFIERS)),
                     ),
             );
         Some(self.panel_actions(panel, cx).into_any_element())

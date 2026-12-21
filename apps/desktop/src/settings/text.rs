@@ -1,6 +1,7 @@
 //! The words Settings shows: every string a user reads on its pages is a
 //! constant or a function here, and its counts are worded only here.
 use super::{Category, Status};
+use crate::i18n::{phrase, t};
 use std::fmt::Display;
 
 // The dialog and its categories.
@@ -30,9 +31,48 @@ pub(super) const SETTINGS_CATEGORIES: &str = "Settings categories";
 pub(super) const RESET: &str = "Reset";
 pub(super) const RESET_DESCRIPTION: &str = "Restore this category's defaults.";
 
+pub(super) fn dictionary_error(error: &mdoc_store::settings::DictionaryError) -> String {
+    use mdoc_store::settings::{DictionaryError as Error, MAX_WORDS};
+    match error {
+        Error::Full => phrase(
+            "Your dictionary is full ({limit} words).",
+            &[("limit", &MAX_WORDS)],
+        ),
+        Error::Read(e) | Error::Open(e) => phrase(
+            "Could not read your spelling dictionary: {error}",
+            &[("error", e)],
+        ),
+        Error::Save(e) => phrase(
+            "Could not save your spelling dictionary: {error}",
+            &[("error", &dictionary_error(e))],
+        ),
+        Error::NoParent => t("Dictionary path has no parent.").into(),
+        _ => error.to_string(),
+    }
+}
+
+pub(super) fn settings_error(error: &mdoc_store::settings::SettingsError) -> String {
+    use mdoc_store::settings::SettingsError;
+    match error {
+        SettingsError::Parse(e) => phrase(
+            "Could not read settings: {error}. Reset explicitly in Settings.",
+            &[("error", e)],
+        ),
+        _ => {
+            let message = error.to_string();
+            crate::i18n::translation(&message)
+                .map(str::to_owned)
+                .unwrap_or(message)
+        }
+    }
+}
+
 /// What a failed save of the choices says.
 pub(super) fn not_saved(e: impl Display) -> String {
-    format!("Could not save settings: {e}. Previous defaults remain active.")
+    phrase(
+        "Could not save settings: {e}. Previous defaults remain active.",
+        &[("e", &e)],
+    )
 }
 
 // Buttons several pages share.
@@ -74,10 +114,10 @@ pub(super) const KEYBOARD_SHORTCUTS_DESCRIPTION: &str =
 
 // General › updates.
 
-pub(super) const AUTOMATIC_UPDATES: &str = "Automatic updates";
+pub(super) const AUTOMATIC_UPDATES: &str = "Automatic update checks";
 pub(super) const AUTOMATIC_UPDATES_DESCRIPTION: &str = "Check when mdoc starts.";
 /// The automatic updates switch, as a screen reader names it.
-pub(super) const CHECK_WHEN_MDOC_STARTS: &str = "Check when mdoc starts";
+pub(super) const CHECK_WHEN_MDOC_STARTS: &str = "Check for updates when mdoc starts";
 pub(super) const INCLUDE_PRERELEASES: &str = "Include pre-releases";
 pub(super) const PRERELEASE_BUILD: &str = "This build always includes pre-releases.";
 pub(super) const PRERELEASES_DESCRIPTION: &str = "Also offer versions published for testing.";
@@ -91,30 +131,46 @@ pub(super) const CHECK_FAILED: &str = "Couldn't check for updates. Try again lat
 
 pub(super) fn downloading_update(version: impl Display, percent: Option<u8>) -> String {
     match percent {
-        Some(100) => format!("Preparing mdoc {version}…"),
-        Some(n) => format!("Downloading mdoc {version}… {n}%"),
-        None => format!("Downloading mdoc {version}…"),
+        Some(100) => phrase("Preparing mdoc {version}…", &[("version", &version)]),
+        Some(n) => phrase(
+            "Downloading mdoc {version}… {percent}%",
+            &[("version", &version), ("percent", &n)],
+        ),
+        None => phrase("Downloading mdoc {version}…", &[("version", &version)]),
     }
 }
 
 pub(super) fn update_ready(version: impl Display) -> String {
-    format!("mdoc {version} is ready. It will install when you quit mdoc.")
+    phrase(
+        "mdoc {version} is ready. It will install when you quit mdoc.",
+        &[("version", &version)],
+    )
 }
 
-pub(super) fn update_failed(version: impl Display, message: impl Display) -> String {
-    format!("Couldn't update to mdoc {version}. {message}")
+pub(super) fn update_failed(version: impl Display, message: &str) -> String {
+    let reason = crate::i18n::translation(message).unwrap_or(message);
+    phrase(
+        "Couldn't update to mdoc {version}. {message}",
+        &[("version", &version), ("message", &reason)],
+    )
 }
 
 pub(super) fn update_available(available: impl Display, current: impl Display) -> String {
-    format!("mdoc {} is available. You have {}.", available, current)
+    phrase(
+        "mdoc {available} is available. You have {current}.",
+        &[("available", &available), ("current", &current)],
+    )
 }
 
 pub(super) fn latest_version(current: impl Display) -> String {
-    format!("mdoc {} is the latest version.", current)
+    phrase(
+        "mdoc {version} is the latest version.",
+        &[("version", &current)],
+    )
 }
 
 pub(super) fn current_version(current: impl Display) -> String {
-    format!("You have mdoc {}.", current)
+    phrase("You have mdoc {version}.", &[("version", &current)])
 }
 
 // Detection and Recognition.
@@ -135,7 +191,7 @@ pub(super) const RESOLUTION: &str = "Resolution";
 pub(super) const RESOLUTION_DESCRIPTION: &str = "Pixels per inch for recognized pages.";
 
 pub(super) fn dpi(dpi: impl Display) -> String {
-    format!("{dpi} DPI")
+    phrase("{dpi} DPI", &[("dpi", &dpi)])
 }
 
 pub(super) const DETECTION_SENSITIVITY: &str = "Detection sensitivity";
@@ -144,6 +200,34 @@ pub(super) const SENSITIVITY_DESCRIPTION: &str =
 pub(super) const FEWER_MATCHES: &str = "Fewer matches";
 pub(super) const DEFAULT_MATCHES: &str = "Default";
 pub(super) const MORE_MATCHES: &str = "More matches";
+fn decimal_comma() -> bool {
+    matches!(
+        crate::i18n::Language::active().tag(),
+        "de" | "es" | "fr" | "pt-BR" | "ru"
+    )
+}
+
+pub(super) fn confidence_value(value: f32) -> String {
+    let number = value.to_string();
+    if decimal_comma() {
+        number.replace('.', ",")
+    } else {
+        number
+    }
+}
+
+pub(super) fn parse_confidence(input: &str) -> Option<f32> {
+    let input = input.trim();
+    let value = if decimal_comma() {
+        input.replace(',', ".").parse::<f32>()
+    } else {
+        input.parse::<f32>()
+    };
+    value
+        .ok()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+}
+
 /// The confidence field, as a screen reader names it.
 pub(super) const OCR_MINIMUM_CONFIDENCE: &str = "OCR minimum confidence";
 pub(super) const MINIMUM_CONFIDENCE: &str = "Minimum confidence";
@@ -159,13 +243,13 @@ pub(super) const CATEGORIES_TO_DETECT_DESCRIPTION: &str = "Scans of documents ou
 // The models: their rows, checks and setups.
 
 pub(super) fn status_label(status: &Status) -> String {
-    match status {
+    t(match status {
         Status::Unknown => "Not checked",
         Status::Missing => "Not downloaded",
         Status::Ready => "Installed",
         Status::Damaged(_) => "Repair needed",
         Status::Unavailable(_) => "Unavailable",
-    }
+    })
     .into()
 }
 
@@ -189,12 +273,15 @@ pub(super) const CHECKING_INSTALLED_MODELS: &str = "checking installed models";
 pub(super) const CHECKING_RUNTIME: &str = "Checking runtime";
 
 pub(super) fn download(megabytes: impl Display) -> String {
-    format!("Download · {} MB", megabytes)
+    phrase("Download · {mb} MB", &[("mb", &megabytes)])
 }
 
 /// Under the models while their shared runtime isn't downloaded.
 pub(super) fn runtime(megabytes: impl Display) -> String {
-    format!("The first download adds a {megabytes} MB shared runtime.")
+    phrase(
+        "The first download adds a {megabytes} MB shared runtime.",
+        &[("megabytes", &megabytes)],
+    )
 }
 
 /// A model row's second line: what it is, its size and status, and a note.
@@ -213,7 +300,7 @@ pub(super) fn model_line(
 }
 
 pub(super) fn languages(languages: impl Display) -> String {
-    format!("Languages: {}", languages)
+    phrase("Languages: {languages}", &[("languages", &languages)])
 }
 
 pub(super) fn model_facts(
@@ -222,11 +309,19 @@ pub(super) fn model_facts(
     license: &str,
     storage: impl Display,
 ) -> String {
-    format!("Source: {source}\nRevision: {revision}\nLicenses: {license}\nStorage: {storage}")
+    phrase(
+        "Source: {source}\nRevision: {revision}\nLicenses: {license}\nStorage: {storage}",
+        &[
+            ("source", &source),
+            ("revision", &revision),
+            ("license", &license),
+            ("storage", &storage),
+        ],
+    )
 }
 
 pub(super) fn remove_model_files(name: impl Display) -> String {
-    format!("Remove {} model files?", name)
+    phrase("Remove {name} model files?", &[("name", &name)])
 }
 
 /// Logged when the record of a setup could not be written.
@@ -257,7 +352,7 @@ pub(super) const ADD_TO_ALWAYS: &str = "Add to Always replace";
 pub(super) const ADD_TO_NEVER: &str = "Add to Never replace";
 
 pub(super) fn remove_wording(wording: &str) -> String {
-    format!("Remove “{wording}”")
+    phrase("Remove “{wording}”", &[("wording", &wording)])
 }
 
 // Spelling and the dictionary.
@@ -288,32 +383,34 @@ pub(super) const NO_MATCHING_WORDS: &str = "No matching words.";
 /// How many words the dictionary holds.
 pub(super) fn words(n: usize) -> String {
     match n {
-        1 => "1 word".to_string(),
-        n => format!("{n} words"),
+        1 => t("1 word").to_string(),
+        n => phrase("{n} words", &[("n", &n)]),
     }
 }
 
 /// How many of the dictionary's words match the search.
 pub(super) fn words_of(shown: usize, all: usize) -> String {
-    format!("{} of {}", shown, all)
+    phrase("{shown} of {all}", &[("shown", &shown), ("all", &all)])
 }
 
 pub(super) fn add_word(word: &str) -> String {
-    format!("Add “{word}”")
+    phrase("Add “{word}”", &[("word", &word)])
 }
 
 pub(super) fn remove_from_dictionary(word: &str) -> String {
-    format!("Remove {word} from your dictionary")
+    phrase("Remove {word} from your dictionary", &[("word", &word)])
 }
 
 pub(super) fn removed_word(word: &str) -> String {
-    format!("Removed “{word}”")
+    phrase("Removed “{word}”", &[("word", &word)])
 }
 
 // Vault.
 
 pub(super) const RECOVERY_KEY: &str = "Recovery key";
 pub(super) use crate::ui::text::SHOW_RECOVERY_KEY;
+pub(super) const SHOW_RECOVERY_LABEL: &str = "Show recovery key";
+pub(super) const HIDE_RECOVERY_LABEL: &str = "Hide recovery key";
 pub(super) const RECOVERY_KEY_DESCRIPTION: &str = "Opens your documents if this computer's key is lost, for example after \
              reinstalling the system or on a new computer. Write it down or scan the QR code, \
              and keep it somewhere safe: anyone with it and a copy of your documents can read \
@@ -323,7 +420,7 @@ pub(super) const RECOVERY_KEY_NOTE: &str = "mdoc never saves the recovery key. W
 pub(super) const RECOVERY_QR: &str = "QR code of the recovery key";
 
 pub(super) fn qr_failed(e: impl Display) -> String {
-    format!("The QR code could not be made: {e}")
+    phrase("The QR code could not be made: {e}", &[("e", &e)])
 }
 
 // AI connector.
@@ -358,75 +455,90 @@ pub(super) const CODEX_READS_TOO: &str = " Codex reads this file too.";
 
 /// The companion's recorder, as a screen reader names it.
 pub(super) fn record_hotkey(shortcut: impl Display) -> String {
-    format!("Companion shortcut, {}. Click to record another", shortcut)
+    phrase(
+        "Companion shortcut, {shortcut}. Click to record another",
+        &[("shortcut", &shortcut)],
+    )
 }
 
 pub(super) fn added_chatgpt(prompt: impl Display) -> String {
-    format!(
-        "Added. Quit and reopen ChatGPT, then in a Work thread ask: “{}” ChatGPT \
-                     asks before it uses each mdoc tool. Codex reads this setting too.",
-        prompt
+    phrase(
+        "Added. Quit and reopen ChatGPT, then in a Work thread ask: “{prompt}” ChatGPT asks before it uses each mdoc tool. Codex reads this setting too.",
+        &[("prompt", &prompt)],
     )
 }
 
 /// What the last Add or Remove did.
 pub(super) fn changed(removed: bool, app: impl Display) -> String {
-    format!(
-        "{}. Quit and reopen {} to {} mdoc.",
-        if removed { "Removed" } else { "Added" },
-        app,
-        if removed { "unload" } else { "load" },
+    phrase(
+        if removed {
+            "Removed. Quit and reopen {app} to unload mdoc."
+        } else {
+            "Added. Quit and reopen {app} to load mdoc."
+        },
+        &[("app", &app)],
     )
 }
 
 pub(super) fn add_to(app: impl Display) -> String {
-    format!("Add to {app}")
+    phrase("Add to {app}", &[("app", &app)])
 }
 
 pub(super) fn remove_from(app: impl Display) -> String {
-    format!("Remove from {app}")
+    phrase("Remove from {app}", &[("app", &app)])
 }
 
 /// What Claude's Test connection opened.
 pub(super) fn test_opened(prompt: impl Display) -> String {
-    format!(
-        "A new chat opened with “{}” filled in. Send it; Claude asks before it uses \
-                     each mdoc tool.",
-        prompt
+    phrase(
+        "A new chat opened with “{prompt}” filled in. Send it; Claude asks before it uses each mdoc tool.",
+        &[("prompt", &prompt)],
     )
 }
 
 pub(super) fn add_title(app: impl Display) -> String {
-    format!("Add mdoc to {app}?")
+    phrase("Add mdoc to {app}?", &[("app", &app)])
 }
 
 pub(super) fn add_says(servers: impl Display) -> String {
-    format!("It adds this entry under {servers}:")
+    phrase(
+        "It adds this entry under {servers}:",
+        &[("servers", &servers)],
+    )
 }
 
 pub(super) fn update_title(app: impl Display) -> String {
-    format!("Update mdoc in {app}?")
+    phrase("Update mdoc in {app}?", &[("app", &app)])
 }
 
 pub(super) fn update_says(servers: impl Display) -> String {
-    format!("It replaces mdoc's entry under {servers} with this one:")
+    phrase(
+        "It replaces mdoc's entry under {servers} with this one:",
+        &[("servers", &servers)],
+    )
 }
 
 pub(super) fn update_app(app: impl Display) -> String {
-    format!("Update {app}")
+    phrase("Update mdoc in {app}", &[("app", &app)])
 }
 
 pub(super) fn remove_title(app: impl Display) -> String {
-    format!("Remove mdoc from {app}?")
+    phrase("Remove mdoc from {app}?", &[("app", &app)])
 }
 
 pub(super) fn remove_says(servers: impl Display) -> String {
-    format!("It removes this entry under {servers}:")
+    phrase(
+        "It removes this entry under {servers}:",
+        &[("servers", &servers)],
+    )
 }
 
 /// Added to the consent card's closing line when the file is kept as it was.
 pub(super) fn keeps_backup(name: impl Display) -> String {
-    format!(" mdoc keeps the file as it was beside it, as {}.", name)
+    phrase(
+        " mdoc keeps the file as it was beside it, as {name}.",
+        &[("name", &name)],
+    )
 }
 
 /// The consent card's closing line.
@@ -436,10 +548,13 @@ pub(super) fn everything_else(
     app: impl Display,
     remove: bool,
 ) -> String {
-    let reopen = if remove { "unload" } else { "load" };
-    format!(
-        "Everything else in the file stays as it is.{backup}{shared} Quit and reopen \
-                 {app} to {reopen} mdoc."
+    phrase(
+        if remove {
+            "Everything else in the file stays as it is.{backup}{shared} Quit and reopen {app} to unload mdoc."
+        } else {
+            "Everything else in the file stays as it is.{backup}{shared} Quit and reopen {app} to load mdoc."
+        },
+        &[("backup", &backup), ("shared", &shared), ("app", &app)],
     )
 }
 
@@ -458,6 +573,10 @@ pub(super) const APP_LICENSE: &str = "App license";
 pub(super) const APP_LICENSE_DESCRIPTION: &str = "GNU General Public License, version 3 or later.";
 pub(super) const PRIVACY_NOTE: &str = "Your documents stay on this computer, and names are found on it. Text leaves only when you copy it for AI, share it or connect a Project to an AI app, and then only the replaced copy. Update checks send only the app version. Models and updates download only on request.";
 
-pub(super) fn version(version: impl Display, build: impl Display) -> String {
-    format!("Version {} · {}", version, build)
+pub(super) fn version(version: impl Display, build: &'static str) -> String {
+    let build = crate::i18n::t(build);
+    phrase(
+        "Version {version} · {build}",
+        &[("version", &version), ("build", &build)],
+    )
 }

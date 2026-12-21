@@ -46,8 +46,8 @@ pub(in crate::workspace) fn kind_label(document: &DocumentSummary) -> &'static s
 /// another document has the same title: "Word", "Markdown", "Scan".
 pub(in crate::workspace) fn kind_word(document: &DocumentSummary) -> &'static str {
     match kind_label(document) {
-        crate::workspace::projects::project_page::SCAN_LABEL => "Scan",
-        name => name.strip_suffix(" document").unwrap_or(name),
+        crate::workspace::projects::project_page::SCAN_LABEL => crate::i18n::t("Scan"),
+        name => crate::i18n::t(name.strip_suffix(" document").unwrap_or(name)),
     }
 }
 
@@ -80,8 +80,8 @@ pub(in crate::workspace) fn kind_icon(
         .flex()
         .items_center()
         .role(gpui::Role::Image)
-        .aria_label(name)
-        .tooltip(ui::style::tooltip(name.to_string(), theme))
+        .aria_label(crate::i18n::t(name))
+        .tooltip(ui::style::tooltip(crate::i18n::t(name).to_string(), theme))
         .child(
             gpui::svg()
                 .data(ui::Icon::Document.data())
@@ -115,7 +115,7 @@ impl Workspace {
                     .px_2()
                     .py_1()
                     .text_color(palette.header_muted)
-                    .child(super::text::DOCUMENTS_ONCE_VAULT_OPENS)
+                    .child(crate::i18n::t(super::text::DOCUMENTS_ONCE_VAULT_OPENS))
                     .into_any_element(),
             ];
         }
@@ -136,7 +136,7 @@ impl Workspace {
                             .pb_1()
                             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_SMALL))
                             .text_color(palette.header_muted)
-                            .child(super::text::NO_PROJECTS_YET)
+                            .child(crate::i18n::t(super::text::NO_PROJECTS_YET))
                             .into_any_element()
                     } else {
                         label
@@ -281,9 +281,9 @@ impl Workspace {
             })
             .tab_stop(false)
             .aria_label(if expanded {
-                super::text::COLLAPSE_PROJECT
+                crate::i18n::t(super::text::COLLAPSE_PROJECT)
             } else {
-                super::text::EXPAND_PROJECT
+                crate::i18n::t(super::text::EXPAND_PROJECT)
             })
             .px_1()
             .py_0()
@@ -530,11 +530,11 @@ impl Workspace {
             .pb_1()
             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
             .text_color(palette.header_muted)
-            .child(div().flex_1().child(super::text::PROJECTS))
+            .child(div().flex_1().child(crate::i18n::t(super::text::PROJECTS)))
             .child(
                 ui::header_icon_untipped(
                     "tree-new-project",
-                    super::text::NEW_PROJECT,
+                    crate::i18n::t(super::text::NEW_PROJECT),
                     ui::Icon::Plus,
                     theme,
                     false,
@@ -542,7 +542,7 @@ impl Workspace {
                 .when(!self.context_menu_open(), |v| {
                     v.tooltip(style::tooltip(
                         crate::commands::shortcuts::tip(
-                            super::text::NEW_PROJECT,
+                            crate::i18n::t(super::text::NEW_PROJECT),
                             &crate::workspace::NewProject,
                         ),
                         theme,
@@ -574,7 +574,7 @@ impl Workspace {
             .pb_1()
             .text_size(crate::ui::tokens::text(crate::ui::tokens::TEXT_CAPTION))
             .text_color(palette.header_muted)
-            .child(div().flex_1().child(super::text::UNFILED))
+            .child(div().flex_1().child(crate::i18n::t(super::text::UNFILED)))
             .when(chosen > 1, |v| {
                 v.child(
                     ui::control(
@@ -599,7 +599,7 @@ impl Workspace {
             .child(
                 ui::header_icon_untipped(
                     "tree-new",
-                    super::text::NEW_DOCUMENT,
+                    crate::i18n::t(super::text::NEW_DOCUMENT),
                     ui::Icon::Plus,
                     theme,
                     false,
@@ -608,7 +608,7 @@ impl Workspace {
                 .when(!self.context_menu_open(), |v| {
                     v.tooltip(style::tooltip(
                         crate::commands::shortcuts::tip(
-                            super::text::NEW_DOCUMENT,
+                            crate::i18n::t(super::text::NEW_DOCUMENT),
                             &crate::workspace::New,
                         ),
                         theme,
@@ -637,7 +637,7 @@ impl Workspace {
         let label = if hidden > 0 {
             super::text::show_all(hidden)
         } else {
-            super::text::SHOW_FEWER.to_string()
+            crate::i18n::t(super::text::SHOW_FEWER).to_string()
         };
         self.tree_row(
             &RowKey::ShowAll,
@@ -748,7 +748,7 @@ impl Workspace {
             MenuItem::new(
                 "context-leave-project",
                 Icon::Inbox,
-                super::text::UNFILED,
+                crate::i18n::t(super::text::UNFILED),
                 0,
                 to(None),
             )
@@ -757,7 +757,7 @@ impl Workspace {
             MenuItem::new(
                 "context-new-project",
                 Icon::FolderPlus,
-                super::text::NEW_PROJECT,
+                crate::i18n::t(super::text::NEW_PROJECT),
                 1,
                 new,
             ),
@@ -812,7 +812,7 @@ impl Workspace {
                     MenuItem::new(
                         "more-move",
                         Icon::FolderInput,
-                        crate::workspace::text::MOVE_TO,
+                        crate::i18n::t(crate::workspace::text::MOVE_TO),
                         1,
                         |_, _| {},
                     )
@@ -829,7 +829,7 @@ impl Workspace {
                 vec![MenuItem::new(
                     "menu-open",
                     Icon::Document,
-                    crate::workspace::text::OPEN,
+                    crate::i18n::t(crate::workspace::text::OPEN),
                     1,
                     move |window, cx| {
                         workspace
@@ -861,7 +861,7 @@ impl Workspace {
                 MenuItem::new(
                     "menu-move-to-unfiled",
                     Icon::Inbox,
-                    crate::workspace::projects::MOVE_TO_UNFILED,
+                    crate::i18n::t(crate::workspace::projects::MOVE_TO_UNFILED),
                     1,
                     move |window, cx| {
                         workspace
@@ -879,7 +879,7 @@ impl Workspace {
             MenuItem::new(
                 "more-move",
                 Icon::FolderInput,
-                crate::workspace::text::MOVE_TO,
+                crate::i18n::t(crate::workspace::text::MOVE_TO),
                 1,
                 move |window, cx| {
                     move_to
@@ -912,7 +912,10 @@ impl Workspace {
                     |_, _| {},
                 )
                 .destructive()
-                .enabled(false, Some(super::text::DELETE_FROM_UNFILED)),
+                .enabled(
+                    false,
+                    Some(crate::i18n::t(super::text::DELETE_FROM_UNFILED)),
+                ),
             );
         } else if !self.projects.moving.contains(document) {
             // The sidebar's chosen rows go together; a header ⋯ deletes its
