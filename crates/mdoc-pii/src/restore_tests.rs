@@ -64,6 +64,33 @@ fn canonical_and_reshaped_generated_aliases_restore() {
 }
 
 #[test]
+fn an_alias_beside_non_latin_text_restores() {
+    let map = fixture_map();
+    for (reply, expected) in [
+        ("PERSON_1は同意した。", "Anna Petrovaは同意した。"),
+        ("契約はPERSON_1と締結。", "契約はAnna Petrovaと締結。"),
+        ("PERSON_1同意了。", "Anna Petrova同意了。"),
+        ("由PERSON_1签署。", "由Anna Petrova签署。"),
+        ("PERSON_1은 동의했다.", "Anna Petrova은 동의했다."),
+        ("PERSON_1ลงนาม", "Anna Petrovaลงนาม"),
+        ("وPERSON_1 وقع", "وAnna Petrova وقع"),
+        ("замPERSON_1", "замAnna Petrova"),
+        ("PERSON_1у передали.", "Anna Petrovaу передали."),
+    ] {
+        assert_eq!(apply(&map, reply), expected, "{reply}");
+    }
+    for reply in [
+        "PERSON_1s",
+        "BUYERS",
+        "PERSON_1é",
+        "PERSON_1２",
+        "PERSON_1_draft",
+    ] {
+        assert_eq!(map.restore(reply).restored, 0, "{reply}");
+    }
+}
+
+#[test]
 fn partial_matches_and_unknown_loose_forms_never_restore() {
     let map = fixture_map();
     for reply in [

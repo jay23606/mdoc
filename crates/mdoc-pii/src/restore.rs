@@ -1256,8 +1256,16 @@ fn offsets(wording: &str, original: &str) -> Vec<usize> {
     at
 }
 
+/// Whether `c` continues an alias's word. Only Latin letters, digits of any
+/// script and `_` do: Japanese, Chinese, Korean, Thai, Arabic and Cyrillic
+/// text is written without spaces, so an alias sits right against it.
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    c == '_' || c.is_numeric() || latin_letter(c)
+}
+fn latin_letter(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || matches!(c, 'ª' | 'º')
+        || (c.is_alphabetic() && matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}'))
 }
 fn word_start(text: &str, at: usize) -> bool {
     !text[..at].chars().next_back().is_some_and(word_char)
@@ -1268,16 +1276,10 @@ fn word_start(text: &str, at: usize) -> bool {
 fn zone_surname(text: &str, range: &Range<usize>) -> bool {
     crate::mrz::filler_at(text, range.end) && crate::mrz::head_before(text, range.start)
 }
-/// A token ends at a non-word character, or where Cyrillic letters are glued
-/// on as an inflection (`PERSON_1у`). Latin letters continue the word.
+/// A token ends where no Latin letter, digit or `_` follows. Cyrillic glued
+/// on as an inflection (`PERSON_1у`) does not stop it.
 fn word_end(text: &str, at: usize) -> bool {
-    text[at..]
-        .chars()
-        .next()
-        .is_none_or(|c| !word_char(c) || is_cyrillic(c))
-}
-fn is_cyrillic(c: char) -> bool {
-    matches!(c, '\u{0400}'..='\u{04FF}' | '\u{0500}'..='\u{052F}')
+    text[at..].chars().next().is_none_or(|c| !word_char(c))
 }
 /// Each way `wording` reads as a prefix, `original`, then a suffix: where
 /// `original` is empty, unknown, each split of it around a part of at
