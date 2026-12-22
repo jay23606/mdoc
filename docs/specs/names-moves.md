@@ -34,8 +34,9 @@ records it reads) and `crates/mdoc-vault/src/names/admit.rs` (`Incoming`,
   Project's later Forget does not reach the wordings left there.
 - `move_document_to_new_project_with` sets the new Project's skipped
   categories and the hints its document dismissed, whose ids hold there.
-- Deleting a Project with Move to Unfiled moves each document so,
-  then removes the Project and its table.
+- Deleting a Project with Move to Unfiled moves each document so and
+  removes the Project and its table, in one commit
+  ([names-commit.md](names-commit.md)).
 - Filed into a Project, its Keeps are proposals again (#1429); its
   replacements and Not a name stay. Only the move asks a Keep again: an
   open leaves every Keep as it was (#1983).
@@ -46,10 +47,10 @@ records it reads) and `crates/mdoc-vault/src/names/admit.rs` (`Incoming`,
   document restores where it is, in its text, its replies or a late
   reply, is forgotten where it goes: `Move::Asks`. Until it moves back,
   the document restores that name no more.
-- It asks once per person, as the name they show as, with the words the
-  document restores for them now, else their alias. A name merged into a
-  forgotten one is asked about as that one; one forgotten itself, merged
-  into a live one, as itself.
+- It asks once per name, with the words the document restores for it now,
+  else its alias. A name merged into a forgotten one is asked about as
+  that one, and as itself too when it is forgotten there and has other
+  words (#2013); one merged into a live one, as itself.
 - `agreed` holds the ids the user was told of, read under the same lock as
   the move: a name forgotten since asks again.
 - A name forgotten where the document is restores nothing there, so it is
@@ -133,7 +134,8 @@ records it reads) and `crates/mdoc-vault/src/names/admit.rs` (`Incoming`,
 - `admit` changes no alias, category, link or existing wording of a name
   live there, links no two of them, and links no forgotten name to
   anything.
-- `given` rises over every alias it adds.
+- An alias it adds that is of this device's block raises its counter
+  ([names.md](names.md#numbers)).
 
 ## Undo
 

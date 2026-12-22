@@ -648,7 +648,8 @@ impl Review {
     /// Whether `applied` replaced a name its door holds forgotten.
     pub fn of_forgotten_name(&self, applied: &Applied) -> bool {
         let door = &self.names.names;
-        (applied.step.name.as_ref())
+        let step = &applied.step;
+        (step.name.as_ref().or(step.lent.as_ref()))
             .is_some_and(|n| door.name(&n.name).is_some_and(|v| v.forgotten))
     }
     /// `applied` as a reopen derives it from its name's table: a forgotten
@@ -761,8 +762,15 @@ impl Review {
             .collect()
     }
     /// What `applied` puts back as its name's table has it now: its own
-    /// words, or, its name forgotten or holding none, its name's alias.
+    /// words, or, its name forgotten or holding none, its name's alias; a
+    /// form's own when the name it had its words from was forgotten.
     pub fn applied_wording(&self, applied: &Applied) -> Arc<str> {
+        if applied.step.name.is_none()
+            && self.of_forgotten_name(applied)
+            && let Some(form) = self.identity(applied.step.identity)
+        {
+            return form.alias.as_str().into();
+        }
         let alias = |name: &names::NameRef| self.names.names.name(&name.name).map(|n| n.alias);
         self.own_words(applied).unwrap_or_else(|| {
             (applied.step.name.as_ref().and_then(alias))
@@ -778,6 +786,7 @@ impl Review {
             .and_then(|name| Some((name, self.names.names.name(&name.name)?)));
         match own {
             Some((name, view)) => view.own(&name.wording).map(|(_, text)| text.clone()),
+            None if self.of_forgotten_name(applied) => None,
             None => Some(applied.step.original_shared().clone()),
         }
     }
@@ -854,7 +863,13 @@ impl Review {
         names: Vec<names::NameRef>,
     ) -> Vec<Applied> {
         self.revision.advance();
-        let names: Vec<_> = names.into_iter().map(|name| (Some(name), true)).collect();
+        let names: Vec<_> = (names.into_iter())
+            .map(|name| tracking::StepName {
+                name: Some(name),
+                pinned: true,
+                lent: None,
+            })
+            .collect();
         self.tracking.prepare_corrections(plans, &names)
     }
     pub fn prepare_replacements(&mut self, plans: &[ReplacementPlan]) -> Vec<Applied> {
@@ -1235,6 +1250,9 @@ impl Review {
                 .filter(|a| a.step.category == Category::Address)
                 .map(|a| a.range.clone())
                 .collect(),
+            applied: (self.tracking.applied.iter())
+                .map(|a| a.range.clone())
+                .collect(),
             url: self
                 .variants()
                 .iter()
@@ -1337,12 +1355,44 @@ impl Review {
         self.source = source.into();
         self.refresh(source);
     }
+    /// The aliases its replaced occurrences show: what an exit's record may
+    /// name. Another alias of its text is the document's own word, whoever
+    /// the table gave it to (docs/specs/names-replies.md, What was handed
+    /// out).
+    pub fn placed_aliases(&self) -> HashSet<String> {
+        (self.tracking.applied.iter())
+            .filter_map(|applied| self.source.get(applied.range.clone()))
+            .map(str::to_string)
+            .collect()
+    }
     pub fn ingest(&mut self, source: &str, detections: Vec<Detection>) -> Result<(), String> {
         self.ingest_found(source, detections, true)
     }
     /// [`Self::ingest`]; `scan`: it is a scan of the text, which marks it
     /// scanned.
     pub(crate) fn ingest_found(
+        &mut self,
+        source: &str,
+        detections: Vec<Detection>,
+        scan: bool,
+    ) -> Result<(), String> {
+        let mut expected: Vec<(Category, u64)> = Vec::new();
+        for detection in &detections {
+            match expected
+                .iter_mut()
+                .find(|(of, _)| *of == detection.category)
+            {
+                Some((_, count)) => *count += 1,
+                None => expected.push((detection.category, 1)),
+            }
+        }
+        let door = self.names.names.clone();
+        door.expect(&expected);
+        let taken = self.take_found(source, detections, scan);
+        door.expect(&[]);
+        taken
+    }
+    fn take_found(
         &mut self,
         source: &str,
         mut detections: Vec<Detection>,

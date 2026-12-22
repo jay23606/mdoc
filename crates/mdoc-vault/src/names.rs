@@ -15,13 +15,17 @@ mod tests;
 
 use crate::{
     ObjectKind, VaultError,
+    device::Device,
     manifest::{LoadError, Record, load, names_path},
     records::{Document, Project},
     seal::{Unseal, read_limited},
     vault::Access,
 };
 pub use admit::{Incoming, IncomingName, Uses, admit};
-use mdoc_pii::names::{Door, NameError, NameId, NewId, apply};
+use mdoc_pii::{
+    Category,
+    names::{Door, Giver, NameError, NameId, Numbers, apply},
+};
 pub use mdoc_pii::{
     local_names::LocalNames as MemoryNames,
     names::{Decision, Holds, Name, NamesTable, Standing, Wording},
@@ -29,6 +33,7 @@ pub use mdoc_pii::{
 pub use moving::{AskedName, Carried, Carry, Refused, asked, carry};
 pub use replies::TableReplies;
 use std::{
+    collections::HashSet,
     fs::File,
     io,
     sync::{
@@ -64,7 +69,7 @@ fn reload_error(error: VaultError) -> NameError {
     }
 }
 
-fn store_error(error: impl std::fmt::Display) -> NameError {
+pub(crate) fn store_error(error: impl std::fmt::Display) -> NameError {
     NameError::Store(error.to_string())
 }
 
@@ -132,30 +137,49 @@ impl VaultNames {
     /// the same transaction as the erase: `Changed` when another handle
     /// changed the group since (ADR 0130).
     pub fn forget_seen(&self, name: &str, seen: &[NameId]) -> Result<(), NameError> {
-        self.act_for(None, |table, _| table.forget_seen(name, seen))
-            .map(drop)
+        self.act_for(None, &HashSet::new(), |table, _| {
+            table.forget_seen(name, seen)
+        })
+        .map(drop)
     }
 
     /// One transaction for `document` (`None`: for no document).
     fn act_for<T>(
         &self,
         document: Option<&str>,
-        rule: impl FnOnce(&mut NamesTable, NewId<'_>) -> Result<T, NameError>,
+        avoid: &HashSet<String>,
+        rule: impl FnOnce(&mut NamesTable, &mut Giver<'_>) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
         let _lock = self.access.write_lock().map_err(door_error)?;
         check_owner(&self.access, &self.owner, document).map_err(door_error)?;
         let stored = read_table(&self.access, &self.owner).map_err(store_error)?;
         let mut new_id = || crate::new_id().map_err(store_error);
-        let (answer, changed) = match apply(&stored, &mut new_id, rule) {
+        let mut given: Option<Device> = None;
+        let mut give = |category, taken: &dyn Fn(&str) -> bool| {
+            let device = match &mut given {
+                Some(device) => device,
+                None => given.insert(self.access.device().map_err(store_error)?),
+            };
+            device.numbers.give(category, taken)
+        };
+        let mut giver = Giver {
+            new_id: &mut new_id,
+            give: &mut give,
+            avoid,
+        };
+        let (answer, changed) = match apply(&stored, &mut giver, rule) {
             Ok(applied) => applied,
             Err(error) => {
                 *self.memory() = Arc::new(stored);
                 return Err(error);
             }
         };
+        if let Some(device) = &given {
+            self.access.keep_device(device).map_err(store_error)?;
+        }
         let table = match changed {
-            Some(table) => {
-                if let Err(error) = write_table(&self.access, &self.owner, &table) {
+            Some(mut table) => {
+                if let Err(error) = write_table(&self.access, &self.owner, &stored, &mut table) {
                     // The memory shows what is stored, whether or not the
                     // write landed before it failed.
                     if let Ok(now) = read_table(&self.access, &self.owner) {
@@ -174,26 +198,36 @@ impl VaultNames {
 }
 
 impl Door for VaultNames {
+    fn expect_names(&self, names: &[(Category, u64)]) {
+        self.access.expect_names(names);
+    }
     fn reload_stored(&self) -> Result<bool, NameError> {
         self.reload().map_err(reload_error)
     }
     fn current(&self) -> Arc<NamesTable> {
         self.table()
     }
+    fn numbers(&self) -> Numbers {
+        self.access.numbers()
+    }
     fn act<T>(
         &self,
-        rule: impl FnOnce(&mut NamesTable, NewId<'_>) -> Result<T, NameError>,
+        rule: impl FnOnce(&mut NamesTable, &mut Giver<'_>) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
-        self.act_for(None, rule)
+        self.act_for(None, &HashSet::new(), rule)
     }
     fn note_used(&self, names: &[&str]) {
         self.access.note_used(None, names);
     }
     fn act_using<T>(
         &self,
-        rule: impl FnOnce(&mut NamesTable, &dyn Fn(&str) -> bool) -> Result<T, NameError>,
+        rule: impl FnOnce(
+            &mut NamesTable,
+            &mut Giver<'_>,
+            &dyn Fn(&str) -> bool,
+        ) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
-        self.acting_using(None, rule)
+        self.acting_using(None, &HashSet::new(), rule)
     }
 }
 
@@ -202,14 +236,19 @@ impl VaultNames {
     fn acting_using<T>(
         &self,
         document: Option<&str>,
-        rule: impl FnOnce(&mut NamesTable, &dyn Fn(&str) -> bool) -> Result<T, NameError>,
+        avoid: &HashSet<String>,
+        rule: impl FnOnce(
+            &mut NamesTable,
+            &mut Giver<'_>,
+            &dyn Fn(&str) -> bool,
+        ) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
         let (access, owner) = (&self.access, &self.owner);
-        self.act_for(document, |table, _| {
+        self.act_for(document, avoid, |table, giver| {
             // Under the transaction's lock; unread counts as used, and an
             // Undo then hands nothing back.
             let used = access.names_used_besides(owner, document).ok();
-            rule(table, &|name| {
+            rule(table, giver, &|name| {
                 used.as_ref().is_none_or(|used| used.contains(name))
             })
         })
@@ -221,29 +260,47 @@ impl VaultNames {
 pub(crate) struct DocumentNames {
     pub(crate) names: Arc<VaultNames>,
     pub(crate) document: String,
+    /// The aliases its text holds, given to no name.
+    pub(crate) avoided: Mutex<Arc<HashSet<String>>>,
 }
 
 impl Door for DocumentNames {
+    fn expect_names(&self, names: &[(Category, u64)]) {
+        self.names.access.expect_names(names);
+    }
     fn current(&self) -> Arc<NamesTable> {
         self.names.table()
+    }
+    fn numbers(&self) -> Numbers {
+        self.names.access.numbers()
+    }
+    fn set_avoided(&self, aliases: HashSet<String>) {
+        *self.avoided.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(aliases);
+    }
+    fn avoided(&self) -> Arc<HashSet<String>> {
+        Arc::clone(&self.avoided.lock().unwrap_or_else(|e| e.into_inner()))
     }
     fn reload_stored(&self) -> Result<bool, NameError> {
         self.names.reload().map_err(reload_error)
     }
     fn act<T>(
         &self,
-        rule: impl FnOnce(&mut NamesTable, NewId<'_>) -> Result<T, NameError>,
+        rule: impl FnOnce(&mut NamesTable, &mut Giver<'_>) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
-        self.names.act_for(Some(&self.document), rule)
+        (self.names).act_for(Some(&self.document), &self.avoided(), rule)
     }
     fn note_used(&self, names: &[&str]) {
         self.names.access.note_used(Some(&self.document), names);
     }
     fn act_using<T>(
         &self,
-        rule: impl FnOnce(&mut NamesTable, &dyn Fn(&str) -> bool) -> Result<T, NameError>,
+        rule: impl FnOnce(
+            &mut NamesTable,
+            &mut Giver<'_>,
+            &dyn Fn(&str) -> bool,
+        ) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
-        self.names.acting_using(Some(&self.document), rule)
+        (self.names).acting_using(Some(&self.document), &self.avoided(), rule)
     }
 }
 
@@ -322,7 +379,7 @@ pub(crate) fn read_table(access: &Access, owner: &Owner) -> Result<NamesTable, V
     access.settled(|| stored_table(access, owner.id()))
 }
 
-fn stored_table(access: &Access, id: &str) -> Result<NamesTable, VaultError> {
+pub(crate) fn stored_table(access: &Access, id: &str) -> Result<NamesTable, VaultError> {
     let damaged = || VaultError::Damaged {
         kind: ObjectKind::Names,
         id: id.to_string(),
@@ -343,18 +400,30 @@ fn stored_table(access: &Access, id: &str) -> Result<NamesTable, VaultError> {
     serde_json::from_slice(&plain).map_err(|_| damaged())
 }
 
-/// Writes `owner`'s table; `.lock` is held.
+/// `table` as it is written over `stored`, the version of each name that
+/// differs raised.
+pub(crate) fn table_over(
+    access: &Access,
+    stored: &NamesTable,
+    table: &mut NamesTable,
+) -> Result<Vec<u8>, VaultError> {
+    table.raise_versions(stored, &access.device_id()?);
+    Ok(serde_json::to_vec(table).map_err(io::Error::other)?)
+}
+
+/// Writes `owner`'s table over `stored`; `.lock` is held.
 pub(crate) fn write_table(
     access: &Access,
     owner: &Owner,
-    table: &NamesTable,
+    stored: &NamesTable,
+    table: &mut NamesTable,
 ) -> Result<(), VaultError> {
     let id = owner.id();
     let path = names_path(&access.root, id);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let plain = serde_json::to_vec(table).map_err(io::Error::other)?;
+    let plain = table_over(access, stored, table)?;
     access.write_object(ObjectKind::Names, id, &path, &plain)?;
     Ok(())
 }

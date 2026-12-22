@@ -8,6 +8,7 @@ use crate::{
     records::{Document, DocumentSummary, Project, ProjectSummary, Reply, ReplySummary},
     seal::{Sealer, Unseal, read_limited},
 };
+use mdoc_pii::names::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
@@ -155,6 +156,10 @@ pub(crate) trait Record: Clone + Serialize + DeserializeOwned {
     /// Before a write over `stored`: keep the fields only the Vault
     /// changes, and stamp `revision` and `now`.
     fn settle(&mut self, stored: &Self, revision: u64, now: u64);
+    /// How often each device wrote it; `None` for one that keeps no count.
+    fn version(&mut self) -> Option<&mut Version> {
+        None
+    }
     /// As read from its file, before anyone sees it: fill in what an older
     /// build left out.
     fn loaded(&mut self) {}
@@ -230,6 +235,10 @@ impl Record for Document {
             stored.content_revision
         };
         self.updated = now;
+        self.version.clone_from(&stored.version);
+    }
+    fn version(&mut self) -> Option<&mut Version> {
+        Some(&mut self.version)
     }
     fn loaded(&mut self) {
         self.unconverted = self.pending_conversion();
@@ -259,6 +268,10 @@ impl Record for Reply {
     fn settle(&mut self, stored: &Self, _revision: u64, _now: u64) {
         self.id.clone_from(&stored.id);
         self.created = stored.created;
+        self.version.clone_from(&stored.version);
+    }
+    fn version(&mut self) -> Option<&mut Version> {
+        Some(&mut self.version)
     }
 }
 
@@ -333,14 +346,7 @@ impl<T: Clone + PartialEq> Table<T> {
             match loaded {
                 Ok((record, stamp)) => {
                     checked.opened += 1;
-                    self.damaged.remove(id);
-                    self.ok.insert(
-                        id.clone(),
-                        Entry {
-                            summary: record.summary(),
-                            stamp: stamp.unwrap_or_default(),
-                        },
-                    );
+                    self.opened(id, &record, stamp);
                 }
                 Err(LoadError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                     self.ok.remove(id);
@@ -362,6 +368,37 @@ impl<T: Clone + PartialEq> Table<T> {
             }
         }
         checked
+    }
+
+    fn opened<R: Record<Summary = T>>(&mut self, id: &str, record: &R, stamp: Option<Stamp>) {
+        self.damaged.remove(id);
+        let entry = Entry {
+            summary: record.summary(),
+            stamp: stamp.unwrap_or_default(),
+        };
+        self.ok.insert(id.to_string(), entry);
+    }
+
+    /// Read again each file that did not open, into the table when it does
+    /// now: whether any did. An I/O error is passed on, as the file may
+    /// open later; one that never opens stays `damaged`.
+    pub fn retry<R: Record<Summary = T>>(
+        &mut self,
+        sealer: &Sealer,
+        root: &Path,
+    ) -> io::Result<bool> {
+        let mut opened = false;
+        for id in self.damaged.keys().cloned().collect::<Vec<_>>() {
+            match load::<R>(sealer, &R::path(root, &id), &id) {
+                Ok((record, stamp)) => {
+                    self.opened(&id, &record, stamp);
+                    opened = true;
+                }
+                Err(LoadError::Io(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Ok(opened)
     }
 }
 

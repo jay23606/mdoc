@@ -20,7 +20,7 @@ use mdoc_pii::{
     names::NameId,
     restore::{RestoredText, alias_key, parse_alias},
 };
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 /// The Restore extension's handle (#1091 Decision 20): it reads the
 /// manifest, Projects and Documents, and writes nothing but new AI Reply
@@ -243,7 +243,7 @@ impl Vault {
             return self.save_bound_locked(&lock, new, tokens);
         }
         let tokens = (self.owner_table(&stored.owner)?).name_tokens(&markdown, &votes, &kept);
-        let reply = Reply {
+        let mut reply = Reply {
             id: stored.id,
             tokens,
             owner: stored.owner,
@@ -251,8 +251,9 @@ impl Vault {
             source_app: stored.source_app,
             markdown,
             created: stored.created,
+            version: stored.version,
         };
-        self.write_reply(&lock, &reply)?;
+        self.write_reply(&lock, &mut reply)?;
         Ok(reply)
     }
 
@@ -262,7 +263,7 @@ impl Vault {
         new: NewReply,
         tokens: Vec<NameToken>,
     ) -> Result<Reply, VaultError> {
-        let reply = Reply {
+        let mut reply = Reply {
             id: new_id()?,
             tokens,
             owner: new.owner,
@@ -270,8 +271,9 @@ impl Vault {
             source_app: new.source_app,
             markdown: new.markdown,
             created: now(),
+            version: Default::default(),
         };
-        self.write_reply(lock, &reply)?;
+        self.write_reply(lock, &mut reply)?;
         Ok(reply)
     }
 
@@ -329,7 +331,7 @@ impl Vault {
         if !assigned {
             return Err(VaultError::NotAChoice);
         }
-        self.write_reply(&lock, &reply)?;
+        self.write_reply(&lock, &mut reply)?;
         Ok(reply)
     }
 
@@ -401,7 +403,7 @@ impl Vault {
         let mut document = super::new_document(new_id()?, new, None);
         document.from_reply = Some(reply.id.clone());
         if document.project.is_some() {
-            self.write_record(lock, &document)?;
+            self.write_record(lock, &mut document)?;
             return Ok(document);
         }
         let named: Vec<_> = (reply.tokens.iter())
@@ -412,25 +414,25 @@ impl Vault {
             assigned: &[],
             replies: &named,
             lost: &[],
+            text: &document.markdown,
         };
         let mut own = NamesTable::default();
-        admit(&Incoming::of(&from, &uses, &own), &mut own)
-            .map_err(|error| VaultError::Names(error.to_string()))?;
+        let incoming = Incoming::of(&from, &uses, &own);
+        (self.access).numbering(|numbers| {
+            admit(&incoming, &mut own, numbers)
+                .map_err(|error| VaultError::Names(error.to_string()))
+        })?;
         own.revision = 1;
+        let own = names::table_over(&self.access, &NamesTable::default(), &mut own)?;
+        let plain = self.record_plain(&mut document)?;
         let put = |kind, plain: Vec<u8>| CommitEntry::Put {
             kind,
             id: document.id.clone(),
             plain,
         };
         let entries = vec![
-            put(
-                ObjectKind::Document,
-                serde_json::to_vec(&document).map_err(io::Error::from)?,
-            ),
-            put(
-                ObjectKind::Names,
-                serde_json::to_vec(&own).map_err(io::Error::from)?,
-            ),
+            put(ObjectKind::Document, plain),
+            put(ObjectKind::Names, own),
         ];
         self.commit(lock, entries)?;
         Ok(document)
@@ -485,38 +487,14 @@ impl Vault {
         self.forget_deleted::<Reply>(id)
     }
 
-    /// Delete the replies `owner` has: a Project's with it, a Document's
-    /// with the Document. Replies another
-    /// handle saved are found first. A reply that cannot be read for now
-    /// refuses the delete, as it may be `owner`'s; one that never will
-    /// (another key, damaged) is passed over.
-    pub(super) fn delete_replies_of(
-        &self,
-        _lock: &WriteLock<'_>,
-        owner: &ReplyOwner,
-    ) -> Result<(), VaultError> {
-        let (replies, _) = self.current_replies()?;
-        for reply in replies.into_iter().filter(|r| r.owner == *owner) {
-            self.check_alive()?;
-            super::remove_sealed(&reply_path(&self.root, &reply.id))?;
-            self.forget_deleted::<Reply>(&reply.id)?;
-        }
-        Ok(())
-    }
-
     /// Every reply as the folder holds it now, other handles' included,
     /// and whether any does not open. An I/O error reading one is passed
     /// on: it may open later.
     pub(super) fn current_replies(&self) -> Result<(Vec<ReplySummary>, bool), VaultError> {
         self.rescan()?;
-        let unopened: Vec<String> =
-            (self.state().manifest.replies.damaged.keys().cloned()).collect();
-        for id in &unopened {
-            if let Err(VaultError::Io(error)) = self.load_record::<Reply>(id) {
-                return Err(VaultError::Io(error));
-            }
-        }
-        Ok((self.replies(), !unopened.is_empty()))
+        self.retry_unopened::<Reply>()?;
+        let unopened = !self.state().manifest.replies.damaged.is_empty();
+        Ok((self.replies(), unopened))
     }
 
     /// The reply `id` and the table it restores from, read under one
@@ -587,9 +565,9 @@ impl Vault {
     pub(super) fn write_reply(
         &self,
         _lock: &WriteLock<'_>,
-        reply: &Reply,
+        reply: &mut Reply,
     ) -> Result<(), VaultError> {
-        let json = serde_json::to_vec(reply).map_err(io::Error::from)?;
+        let json = self.record_plain(reply)?;
         let path = reply_path(&self.root, &reply.id);
         let stamp = self.write_object(ObjectKind::Reply, &reply.id, &path, &json)?;
         let mut state = self.state();

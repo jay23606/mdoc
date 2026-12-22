@@ -131,18 +131,30 @@ impl Places {
             .collect()
     }
 
-    /// `people` may be named in `place`: each of them no name there is of
-    /// has one perhaps.
+    /// `people` may be named in `place`: each has a name mdoc made there
+    /// perhaps, but one with a name surely live there, which it finds. One
+    /// that only may have come leaves mdoc to make its own (4206000043).
     pub(super) fn perhaps(&mut self, place: &str, people: &[usize; 6]) {
         let held = self.held.entry(place.to_string()).or_default();
         for person in people {
-            if !held.keys().any(|(of, _)| of == person) {
+            let found = held.iter().any(|((of, name), state)| {
+                let own = self.first.contains(&(place.to_string(), *name));
+                of == person && (*state == State::Live || own && *state == State::Maybe)
+            });
+            if !found {
                 self.made += 1;
                 self.perhaps.insert(self.made);
                 self.first.insert((place.to_string(), self.made));
                 held.insert((*person, self.made), State::Maybe);
             }
         }
+    }
+
+    /// `person`, forgotten in `place`, is still proposed by a document there:
+    /// its next action names them anew, so one named there since may be live.
+    pub(super) fn anew(&mut self, place: &str, person: usize) {
+        self.made += 1;
+        (self.held.entry(place.to_string()).or_default()).insert((person, self.made), State::Maybe);
     }
 
     /// `person` is marked or found in `place`: named there.
@@ -262,17 +274,6 @@ impl Places {
         !shown.names.is_empty()
             && (self.states(place, person, shown).iter())
                 .all(|state| matches!(state, None | Some(State::Forgotten | State::Dead)))
-    }
-
-    /// Whether a name of `person`'s was surely live in `place` once,
-    /// forgotten since or not: one that may only have come there forgotten
-    /// says nothing, nor one mdoc may have made by itself.
-    pub(super) fn ever(&self, place: &str, person: usize) -> bool {
-        (self.held.get(place).into_iter().flatten()).any(|((of, name), state)| {
-            *of == person
-                && matches!(state, State::Live | State::Forgotten)
-                && !self.perhaps.contains(name)
-        })
     }
 
     /// Whether `person` may be forgotten in `place`.

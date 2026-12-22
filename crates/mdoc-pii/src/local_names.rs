@@ -3,18 +3,36 @@
 //! Vault, a phone's before its first save). A review names through it as
 //! through the Vault's, by the same rules.
 #[cfg(test)]
-use super::names::NameView;
+use super::names::{Name, NameView};
 use super::{
     Category, Review,
-    names::{Door, Name, NameError, NameId, NamesTable, NewId, apply},
-    restore::parse_alias,
+    names::{Counter, Door, Giver, NameError, NameId, NamesTable, Numbers, apply},
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 /// The door over a table in memory: see the module's comment.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct LocalNames {
     table: Mutex<Arc<NamesTable>>,
+    avoided: Mutex<Arc<HashSet<String>>>,
+    source: Mutex<Source>,
+}
+
+/// Where its numbers come from.
+#[derive(Clone)]
+enum Source {
+    /// Its own, from 1: it knows no Vault.
+    Own(Numbers),
+    Vault(Arc<dyn Counter>),
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self::Own(Numbers::default())
+    }
 }
 
 impl LocalNames {
@@ -26,24 +44,23 @@ impl LocalNames {
     pub fn of(table: NamesTable) -> Arc<Self> {
         Arc::new(Self {
             table: Mutex::new(Arc::new(table)),
+            ..Self::default()
         })
+    }
+
+    /// Its new names take `counter`'s numbers from now on; those it has
+    /// keep theirs.
+    pub fn draw_from(&self, counter: Arc<dyn Counter>) {
+        *self.source() = Source::Vault(counter);
+    }
+
+    /// Its new names take numbers of its own above `numbers`.
+    pub fn draw_own(&self, numbers: Numbers) {
+        *self.source() = Source::Own(numbers);
     }
 
     pub fn table(&self) -> NamesTable {
         NamesTable::clone(&self.lock())
-    }
-
-    /// Aliases held now or before by names it does not know: each is
-    /// taken for good, by a name with no wording.
-    pub fn learn(&self, aliases: impl IntoIterator<Item = String>) {
-        let mut table = self.lock();
-        for alias in aliases {
-            if table.alias_holder(&alias).is_none() {
-                let category = parse_alias(&alias).map_or(Category::Other, |(c, _)| c);
-                let name = alias_only(super::new_key(), alias, category);
-                Arc::make_mut(&mut table).push(name);
-            }
-        }
     }
 
     /// `names` as they are, under their ids, where it holds none of them
@@ -54,61 +71,36 @@ impl LocalNames {
         let table = Arc::make_mut(&mut memory);
         for view in names {
             if table.name(&view.id).is_none() {
-                table.push(Name::of(view));
+                table.names.push(Name::of(view));
             }
         }
         table.revision += 1;
     }
 
-    /// A new name holding `alias` and no wording, unless a name holds it.
-    pub fn claim(&self, category: Category, alias: &str) -> Result<NameId, NameError> {
-        self.act(|table, new_id| {
-            if let Some(by) = table.alias_holder(alias) {
-                return Err(NameError::AliasHeld {
-                    alias: alias.to_string(),
-                    by: by.to_string(),
-                });
-            }
-            let id = new_id()?;
-            table.push(Name {
-                custom: false,
-                ..alias_only(id.clone(), alias.to_string(), category)
-            });
-            Ok(id)
-        })
-        .map(|(id, _)| id)
+    /// A new name with a generated alias and no wording.
+    pub fn claim(&self, category: Category) -> Result<NameId, NameError> {
+        self.act(|table, giver| table.new_alone(category, giver))
+            .map(|(id, _)| id)
     }
 
-    /// Numbers given up to these, as if names had taken them (tests).
+    /// `number` of `category` given, as if a name had taken it (tests).
     #[cfg(test)]
-    pub(crate) fn learn_given(&self, given: impl IntoIterator<Item = (Category, u64)>) {
-        let mut memory = self.lock();
-        let table = Arc::make_mut(&mut memory);
-        for (category, number) in given {
-            table.note_alias(&format!("{}_{number}", category.token()));
-        }
+    pub(crate) fn give_up_to(&self, category: Category, number: u64) {
+        let mut numbers = self.numbers();
+        numbers.note(&format!("{}_{number}", category.token()));
+        self.draw_own(numbers);
     }
 
-    /// Every alias held, now or before.
-    pub fn aliases(&self) -> Vec<String> {
-        let table = self.lock();
-        let mut aliases: Vec<String> = (table.names.iter())
-            .flat_map(|name| std::iter::once(&name.alias).chain(&name.earlier))
-            .cloned()
-            .collect();
-        aliases.sort();
-        aliases.dedup();
-        aliases
-    }
-
-    /// `review` asks this table from now on, which keeps every alias its
-    /// text holds off the names it makes.
+    /// `review` asks this table from now on.
     pub fn attach(self: &Arc<Self>, review: &mut Review) {
-        self.learn(review.text_tokens.iter().cloned());
         review.set_door(super::Door {
             names: self.clone(),
             local: Some(self.clone()),
         });
+    }
+
+    fn source(&self) -> MutexGuard<'_, Source> {
+        self.source.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, Arc<NamesTable>> {
@@ -116,33 +108,60 @@ impl LocalNames {
     }
 }
 
-fn alias_only(id: NameId, alias: String, category: Category) -> Name {
-    Name {
-        id,
-        alias,
-        custom: true,
-        earlier: Vec::new(),
-        category,
-        wordings: Vec::new(),
-        forgotten: false,
-        came_forgotten: false,
-        merged_into: None,
-        decided: Default::default(),
-        renamed: Default::default(),
-        changed: 0,
-    }
-}
-
 impl Door for LocalNames {
     fn current(&self) -> Arc<NamesTable> {
         Arc::clone(&self.lock())
     }
+    fn set_avoided(&self, aliases: HashSet<String>) {
+        *self.avoided.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(aliases);
+    }
+    fn avoided(&self) -> Arc<HashSet<String>> {
+        Arc::clone(&self.avoided.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    fn numbers(&self) -> Numbers {
+        match &*self.source() {
+            Source::Own(numbers) => numbers.clone(),
+            Source::Vault(counter) => counter.numbers(),
+        }
+    }
+    fn expect_names(&self, names: &[(Category, u64)]) {
+        if let Source::Vault(counter) = &*self.source() {
+            counter.expect(names);
+        }
+    }
     fn act<T>(
         &self,
-        rule: impl FnOnce(&mut NamesTable, NewId<'_>) -> Result<T, NameError>,
+        rule: impl FnOnce(&mut NamesTable, &mut Giver<'_>) -> Result<T, NameError>,
     ) -> Result<(T, u64), NameError> {
         let mut memory = self.lock();
-        let (answer, changed) = apply(&memory, &mut || Ok(super::new_key()), rule)?;
+        let avoid = self.avoided();
+        let mut source = self.source();
+        let from = source.clone();
+        let (mut own, mut drawn) = (None, None);
+        let mut give = |category, taken: &dyn Fn(&str) -> bool| match &from {
+            Source::Own(numbers) => {
+                (own.get_or_insert_with(|| numbers.clone())).give(category, taken)
+            }
+            Source::Vault(counter) => {
+                let drawn = match &mut drawn {
+                    Some(drawn) => drawn,
+                    None => drawn.insert(counter.draw()?),
+                };
+                drawn.numbers().give(category, taken)
+            }
+        };
+        let mut giver = Giver {
+            new_id: &mut || Ok(super::new_key()),
+            give: &mut give,
+            avoid: &avoid,
+        };
+        let (answer, changed) = apply(&memory, &mut giver, rule)?;
+        if let Some(drawn) = drawn {
+            drawn.keep()?;
+        }
+        if let Some(own) = own {
+            *source = Source::Own(own);
+        }
         if let Some(table) = changed {
             *memory = Arc::new(table);
         }
@@ -153,13 +172,14 @@ impl Door for LocalNames {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{names::Names, restore::MAX_ALIAS_NUMBER};
+    use crate::names::{BLOCK, Names};
 
     #[test]
     fn it_numbers_past_what_its_mapping_holds_and_gave() {
         let names = LocalNames::new();
-        names.learn(["PERSON_2".to_string()]);
-        names.learn_given([(Category::Organization, 4)]);
+        names.give_up_to(Category::Person, 1);
+        names.give_up_to(Category::Organization, 4);
+        names.avoid(["PERSON_2".to_string()].into());
         assert_eq!(
             names.next_alias(Category::Person).as_deref(),
             Some("PERSON_3")
@@ -170,13 +190,13 @@ mod tests {
         );
         let made = names.new_name(Category::Person, &["Boris"], None).unwrap();
         assert_eq!(names.name(&made[0].name).unwrap().alias, "PERSON_3");
-        assert_eq!(names.alias_holder("PERSON_2").map(|id| id.len()), Some(32));
+        assert_eq!(names.alias_holder("PERSON_2"), None);
     }
 
     #[test]
     fn a_batch_refused_part_way_leaves_the_table_as_it_was() {
         let names = LocalNames::new();
-        names.learn_given([(Category::Person, MAX_ALIAS_NUMBER - 1)]);
+        names.give_up_to(Category::Person, BLOCK - 1);
         let asked = [(Category::Person, "Ann"), (Category::Person, "Bob")];
         let before = names.revision();
         assert_eq!(
@@ -185,19 +205,6 @@ mod tests {
         );
         assert!(names.names().is_empty());
         assert_eq!(names.revision(), before);
-    }
-
-    #[test]
-    fn a_claimed_alias_is_refused_to_the_next_claim() {
-        let names = LocalNames::new();
-        let first = names.claim(Category::Person, "PERSON_1").unwrap();
-        assert_eq!(
-            names.claim(Category::Person, "PERSON_1"),
-            Err(NameError::AliasHeld {
-                alias: "PERSON_1".into(),
-                by: first
-            })
-        );
     }
 
     /// Rollup #1630, finding 5: a merge done again passes the merge's

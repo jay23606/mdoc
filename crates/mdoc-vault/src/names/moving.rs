@@ -11,7 +11,7 @@ use super::{
 use crate::records::{ExitRecord, Reply};
 use mdoc_pii::{
     Recognizer, Review,
-    names::{NameError, NameId, NameRef, Standing, WordingId},
+    names::{NameError, NameId, NameRef, Numbers, Standing},
     saved::{RestoreError, SavedAssignment, SavedReview, SavedWording},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -86,21 +86,17 @@ fn answered(carried: &Carried<'_>, from: &NamesTable) -> Vec<NameId> {
 /// The names `carried` restores in `from`, in its text, its replies or a
 /// late reply, that `to` forgot: what a move there asks about, each once.
 /// One merged into a name `to` forgot restores that name's words no more,
-/// so that name is asked about; else the one forgotten there itself.
+/// so that name is asked about, and the one itself too when `to` forgot it
+/// and the other's words do not name it.
 pub fn asked(carried: &Carried<'_>, from: &NamesTable, to: &NamesTable) -> Vec<AskedName> {
     let answered = answered(carried, from);
     let applied = carried.review.applied.iter().map(|at| &at.name.name);
     let lost: HashSet<&str> = (applied.chain(&answered))
         .filter(|id| from.standing(id) == Standing::Live)
-        .filter_map(|id| {
-            let shown = from.shown_id(id).unwrap_or(id);
-            match to.forgot(shown) {
-                true => Some(shown),
-                false => to.forgot(id).then_some(id.as_str()),
-            }
-        })
+        .flat_map(|id| [from.shown_id(id).unwrap_or(id), id.as_str()])
+        .filter(|id| to.forgot(id))
         .collect();
-    (from.names.iter())
+    let asked: Vec<AskedName> = (from.names.iter())
         .filter(|name| lost.contains(name.id.as_str()))
         .map(|name| {
             let words = match from.shown_id(&name.id) == Some(name.id.as_str()) {
@@ -115,28 +111,44 @@ pub fn asked(carried: &Carried<'_>, from: &NamesTable, to: &NamesTable) -> Vec<A
                 text: words.unwrap_or_else(|| name.alias.clone()),
             }
         })
-        .collect()
+        .collect();
+    let told = |name: &AskedName| {
+        let shown = from.shown_id(&name.id);
+        let other = |by: &&AskedName| by.id != name.id && shown == Some(by.id.as_str());
+        (asked.iter().find(other)).is_some_and(|by| named_by(from, &name.id, by))
+    };
+    (asked.iter().filter(|name| !told(name))).cloned().collect()
+}
+
+/// Whether `asked` names `id` too: one with it, holding the words it shows.
+fn named_by(from: &NamesTable, id: &str, asked: &AskedName) -> bool {
+    from.shown_id(id) == from.shown_id(&asked.id)
+        && from.name(id).is_some_and(|name| {
+            let held = name.holding(&asked.text);
+            held.is_some_and(|held| !name.lent(held))
+        })
 }
 
 /// The names [`asked`] is about and each that is one with them and has the
 /// words the question shows: once told, the document restores none there.
 fn lost(carried: &Carried<'_>, from: &NamesTable, to: &NamesTable) -> Vec<NameId> {
     let asked = asked(carried, from, to);
-    let same = |name: &Name, asked: &AskedName| {
-        let own = |id: &WordingId| !name.lent(id);
-        from.shown_id(&name.id) == from.shown_id(&asked.id)
-            && name.holding(&asked.text).is_some_and(own)
-    };
     (from.names.iter())
         .filter(|name| to.standing(&name.id) != Standing::Live)
-        .filter(|name| asked.iter().any(|asked| same(name, asked)))
+        .filter(|name| asked.iter().any(|asked| named_by(from, &name.id, asked)))
         .map(|name| name.id.clone())
         .collect()
 }
 
 /// `carried`, from `from`, joining `joins`: an empty table for a new Project
-/// and for an Unfiled document's first entry.
-pub fn carry(carried: Carried<'_>, from: &NamesTable, joins: NamesTable) -> Result<Carry, Refused> {
+/// and for an Unfiled document's first entry. A clashing alias takes one of
+/// `numbers`.
+pub fn carry(
+    carried: Carried<'_>,
+    from: &NamesTable,
+    joins: NamesTable,
+    numbers: &mut Numbers,
+) -> Result<Carry, Refused> {
     let named = answered(&carried, from);
     let lost = lost(&carried, from, &joins);
     let review = carried.review;
@@ -261,13 +273,15 @@ pub fn carry(carried: Carried<'_>, from: &NamesTable, joins: NamesTable) -> Resu
         assigned: &assigned,
         replies: &named,
         lost: &lost,
+        text: carried.text,
     };
     let mut incoming = Incoming::of(from, &uses, &joins);
     // One that comes forgotten keeps the alias the text shows for it, which
     // a rename at the source before the Forget left as it was.
     for name in incoming.names.iter_mut().filter(|name| name.forgotten) {
         let alias = (review.applied.iter())
-            .filter(|applied| applied.name.name == name.id)
+            // A form held apart shows its own name's alias (#2006).
+            .filter(|applied| applied.name.name == name.id && applied.form_of.is_none())
             .find_map(|applied| carried.text.get(applied.range.clone()));
         if let Some(alias) = alias.filter(|alias| **alias != name.alias) {
             let generated = mdoc_pii::restore::parse_alias(alias);
@@ -276,7 +290,7 @@ pub fn carry(carried: Carried<'_>, from: &NamesTable, joins: NamesTable) -> Resu
         }
     }
     let mut to = joins.clone();
-    admit(&incoming, &mut to).map_err(Refused::Names)?;
+    admit(&incoming, &mut to, numbers).map_err(Refused::Names)?;
     let mut landed: HashMap<&str, &str> = HashMap::new();
     // One forgotten there is in no group.
     let live = |name: &&IncomingName| to.standing(&name.id) == Standing::Live;

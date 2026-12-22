@@ -25,7 +25,7 @@ pub struct NameToken {
 }
 ```
 
-- Every reply has its tokens: the list is never optional.
+- Every reply has its tokens, never optional.
 - `ReplySummary.names`, the ids its tokens name, is kept in the manifest
   as a document's are ([names-actions.md](names-actions.md)).
 
@@ -88,22 +88,26 @@ pub struct HandedAlias {
   the text carried. A refusal records nothing. `Exit::Copy` is Copy for
   AI, Share and the shelf; `Exit::Connector` a connected app's read, label
   and headings too; `Exit::Clipboard` the clipboard replace (Q3);
-  `Exit::AsIs` a hand copy, Copy text or Export text, never refused. A
-  document not saved yet keeps its records for its first save.
-- A record holds each alias the text shows with its name's id, never
-  text, a wording, a title or a time; one already kept is not added. One
+  `Exit::AsIs` a hand copy, Copy text or Export text, read as it is
+  taken, never refused. Before its first save a document keeps its
+  records, each made where it then was.
+- A record holds each alias the document's review shows in the text, with
+  its name's id. Any other alias there, in any spelling, is the document's
+  own word: held as no one's, so a reply reads it as no one; not held where
+  an exit recorded before it left named the person who has it now. It
+  holds no text, wording, title or time; one already kept is not added. One
   commit writes it to its owner's file (the document's own while
-  Unfiled) and its document's.
-- Only a delete removes one: a document's delete its file, a Project's
-  delete the Project's; with Move to Unfiled, the documents' copies
-  still name the deleted Project.
+  Unfiled), its document's and its Project's.
+- Only a delete removes one: a document's its file, a Project's its own,
+  handing each on to its document's Project; with Move to Unfiled, the
+  documents' copies still name it.
 - A record is a use: Undo hands back no name an exit carried
   ([names-saved.md](names-saved.md)).
 - A move writes no record: its document's records go with it.
-- `Vault::reply_places` names the places whose records carried most of a
-  reply's aliases, each counted under the owner it was made under; a tie,
-  or a deleted Project among the best, names none. The Restore extension
-  and its shortcut use a place only when there is one, else ask (#1781).
+- `Vault::reply_places`: the owners records were made under that carried
+  most of a reply's aliases, as read there. None if a deleted Project or
+  a since-filed document ties, or the one misses a record of an alias it
+  reads, custom too. Restore and its shortcut use one place, else ask (#1781).
 
 ## Restoring
 

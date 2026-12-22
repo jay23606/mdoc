@@ -49,9 +49,39 @@ The types are `NamesTable`, `Name` and `Wording` in
   live name's alias.
 - A group's *primary wording*, which a reply restores, is in
   [names-replies.md](names-replies.md).
-- A generated alias is `<TOKEN>_<n>`, `n` the first number above `given`
-  whose alias no name holds or held; `given` rises with it and with every
-  custom alias of that shape.
+- A *reserved* alias is one only mdoc gives: a generated alias, or a
+  Personal document's ([ADR 0129](../adr/0129-personal-documents-restore-only-aliases.md)),
+  any word, `_P` and a number (`SURNAME_P1`); alone or inside a longer
+  alias, in any spelling a reply reads as one (`person-7`,
+  `ACME-ORG_3`). A reply could not tell it from one mdoc gave.
+- No name takes a generated alias its document's text holds, in any of
+  those spellings, or shows for a find of no name. The door skips them
+  (`avoid`, set by the review), and so does `admit` (`Incoming::avoid`).
+
+## Numbers
+
+`Numbers` in `crates/mdoc-pii/src/names/numbers.rs` counts; `device.enc`
+(`crates/mdoc-vault/src/device.rs`) keeps what a device gave (decision 6 of
+[#1955](https://github.com/lawkitt/mdoc/issues/1955)).
+
+- A generated alias is `<TOKEN>_<n>`. Each category has one counter for the
+  whole Vault, so no two names of a Vault get one alias, and a move, a filing
+  or a Project's delete renumbers none. A new Project's first person may be
+  `PERSON_47`.
+- `n` is the first number above the last given whose alias no name of the
+  table holds or held and the text does not hold. No number is given twice.
+- A device gives numbers of its own block of `BLOCK`, a million of each
+  category. A Vault has one device today, whose block is the first.
+- `device.enc` holds the device's id and its counters. It is read and written
+  under `.lock`, before what uses a number. A scan keeps the numbers
+  it may need in one write and hands back the rest; a crash leaves a gap.
+- A `device.enc` that is missing or does not open is made again with the
+  next number, under a new device id, its counters above every alias a table
+  or exit record names.
+- Two names still meet under one alias where a table is not the Vault's: a
+  custom alias two tables gave, and a letter begun before the Vault
+  ([names-commit.md](names-commit.md), Before the Vault). There the one that
+  comes takes a new number ([names-moves.md](names-moves.md), Admitting).
 
 ## The door
 
@@ -72,8 +102,8 @@ document is still the owner's ([names-commit.md](names-commit.md)).
   for one mention stays allowed.
 - `name` answers for a forgotten name too, with no wording; `alias_holder`
   answers for earlier aliases; `next_alias` previews and gives nothing.
-- Generated numbers stop at `MAX_ALIAS_NUMBER`, read or given; then
-  `next_alias` is `None`, giving one `NoAlias`.
+- With its block spent, `next_alias` is `None` and giving a number is
+  `NoAlias`.
 - `name_wordings`, one ask each, in order, in one transaction:
   - no name of that category that is not forgotten holds the wording as
     text: a new name with a generated alias;
@@ -96,13 +126,11 @@ document is still the owner's ([names-commit.md](names-commit.md)).
   way, and no generated one is spent: today's split under a custom alias
   (`Mapping::Scoped`). With no wording it is `NoWording`.
 - `rename`: `InvalidAlias` unless `valid_replacement`; `GeneratedAlias`
-  for one a reply reads as a generated alias (`PERSON-2`, `person_2`,
-  `PERSON_2-staff`, correction 8 of #1955), or one in a generated
-  alias's own shape (`PERSON_7`) that the name never held (decision 6):
-  a reply could not tell the two apart. Undo and Redo put back what the
-  table held. The name's own alias changes nothing; its own earlier alias is taken back; another name's
-  alias, current or earlier, is `AliasHeld` (Decision 27). The old alias
-  joins `earlier`. An alias taken back that parses as generated is not
+  for a reserved alias that the name never held (decision 6 of #1955).
+  The name's own alias changes nothing; its own earlier alias is taken
+  back; another name's alias, current or earlier, is `AliasHeld`
+  (Decision 27). The old alias joins `earlier`. Undo and Redo put back
+  the step's alias, reserved or not. An alias taken back that parses as generated is not
   `custom`, but Undo and Redo restore the step's (Decision 86).
 - `set_category` is an action, with its opposite (Decision 47). It
   changes the name `name` shows as and every name whose links pass

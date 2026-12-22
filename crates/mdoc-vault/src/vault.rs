@@ -24,29 +24,30 @@ pub use staging::StagedImport;
 use crate::{
     ObjectKind, VaultError,
     clock::now,
+    device::Ahead,
     is_id,
     manifest::{
         Entry, LoadError, MANIFEST_ID, Manifest, Record, Stamp, document_dir, document_path, load,
-        names_path, original_path, project_path, write_dirs,
+        original_path, write_dirs,
     },
     names::{self, DocumentNames, Owner, VaultNames},
     new_id,
     original::{self, IMPORT_PREFIX, OriginalReader},
     records::{
         Document, DocumentSummary, NewDocument, NewProject, Original, OriginalInfo, Project,
-        ProjectSummary, ReplyOwner, UserLists,
+        ProjectSummary, ReplyOwner, ReplySummary, UserLists,
     },
     seal::{MAX_FILE, Sealer, TEMP_PREFIX, Unseal, read_limited, temp_beside},
 };
-use mdoc_pii::names::NameId;
+use mdoc_pii::names::{NameId, Numbers};
 use mdoc_store::lists::Lists;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::File,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::ThreadId,
@@ -130,7 +131,7 @@ pub enum Saved {
 
 pub struct Vault {
     root: PathBuf,
-    access: Access,
+    pub(crate) access: Access,
     opened: ManifestCheck,
     /// `false` for a [`ReplyHandle`]: the manifest is checked and kept in
     /// memory but never written, not at open, on flush or on drop.
@@ -174,6 +175,11 @@ struct Shared {
     /// The tables of names this handle has read, by owner: one each, which
     /// every window of the process shares.
     names: Mutex<HashMap<Owner, Arc<VaultNames>>>,
+    /// The numbers given, as this handle last read them.
+    numbers: Mutex<Option<Numbers>>,
+    ahead: Mutex<Ahead>,
+    /// The id its writes count for while the device's cannot be read.
+    own_id: OnceLock<String>,
     /// The names each document's reviews bound to its mentions through
     /// this handle, saved or not, for as long as it is open: an Undo of a
     /// hand mark hands none of them back (reader P on #2014).
@@ -269,7 +275,6 @@ impl Vault {
             };
             if writes_manifest && !unopened {
                 sweep_orphans(&vault.root);
-                sweep_orphan_names(&vault.root);
                 staging::sweep_staging(&vault.root);
                 commit::sweep_unlisted(&vault.root);
             }
@@ -409,6 +414,19 @@ impl Vault {
         Ok(changed)
     }
 
+    /// Read again each `R` the last check could not, so a failure that
+    /// passed leaves none out of the lists; an I/O error that stays is
+    /// passed on.
+    fn retry_unopened<R: Record>(&self) -> Result<(), VaultError> {
+        let mut state = self.state();
+        let table = R::table(&mut state.manifest);
+        if table.retry::<R>(&self.access.sealer, &self.root)? {
+            state.dirty |= self.writes_manifest;
+            state.seen = true;
+        }
+        Ok(())
+    }
+
     /// Write the manifest now if a summary changed since it was written.
     pub fn flush(&self) -> Result<(), VaultError> {
         if !self.writes_manifest {
@@ -446,8 +464,8 @@ impl Vault {
         new: NewProject,
         setup: impl FnOnce(&mut Project),
     ) -> Result<Project, VaultError> {
-        let project = Self::new_project(new, setup)?;
-        self.write_record(lock, &project)?;
+        let mut project = Self::new_project(new, setup)?;
+        self.write_record(lock, &mut project)?;
         Ok(project)
     }
 
@@ -500,8 +518,8 @@ impl Vault {
         if let Some(project) = &new.project {
             self.load_record::<Project>(project)?;
         }
-        let document = new_document(new_id()?, new, None);
-        self.write_record(&lock, &document)?;
+        let mut document = new_document(new_id()?, new, None);
+        self.write_record(&lock, &mut document)?;
         Ok(document)
     }
 
@@ -568,8 +586,8 @@ impl Vault {
             len: sealed.len,
             info,
         };
-        let document = new_document(id.to_string(), new, Some(original));
-        self.write_record(&lock, &document)?;
+        let mut document = new_document(id.to_string(), new, Some(original));
+        self.write_record(&lock, &mut document)?;
         Ok(document)
     }
 
@@ -691,7 +709,7 @@ impl Vault {
             return Err(VaultError::InvalidId);
         }
         let lock = self.write_lock()?;
-        self.delete_document_locked(&lock, id)
+        self.delete_documents_locked(&lock, &[id])
     }
 
     /// [`Self::delete_document`] for a writer that read revision
@@ -709,7 +727,7 @@ impl Vault {
             Err(VaultError::Io(error)) => return Err(VaultError::Io(error)),
             _ => {}
         }
-        self.delete_document_locked(&lock, id)?;
+        self.delete_documents_locked(&lock, &[id])?;
         Ok(true)
     }
 
@@ -732,25 +750,23 @@ impl Vault {
                 _ => {}
             }
         }
-        for id in ids {
-            self.delete_document_locked(&lock, id)?;
-        }
+        let ids: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        self.delete_documents_locked(&lock, &ids.into_iter().collect::<Vec<_>>())?;
         Ok(true)
     }
 
-    fn delete_document_locked(&self, lock: &WriteLock<'_>, id: &str) -> Result<(), VaultError> {
-        self.check_alive()?;
-        // Replies first: a delete stopped part way is finished by deleting
-        // again. Its table of names after its record, so no live Document
-        // is left without one; open sweeps a table a stop left.
-        self.delete_replies_of(lock, &ReplyOwner::Document(id.to_string()))?;
-        remove_sealed(&document_path(&self.root, id))?;
-        self.delete_names_locked(lock, &Owner::Document(id.to_string()))?;
-        match std::fs::remove_dir_all(document_dir(&self.root, id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-        self.forget_deleted::<Document>(id)
+    /// Delete each of `documents`, everything in its folder and the replies
+    /// saved for it, in one commit: all or none.
+    fn delete_documents_locked(
+        &self,
+        lock: &WriteLock<'_>,
+        documents: &[&str],
+    ) -> Result<(), VaultError> {
+        let (replies, _) = self.current_replies()?;
+        let entries = (documents.iter())
+            .flat_map(|id| document_removals(id, &replies))
+            .collect();
+        self.commit(lock, entries)
     }
 
     /// Note `id` deleted: later saves of it by this handle are skipped,
@@ -788,6 +804,7 @@ impl Vault {
         Ok(Arc::new(DocumentNames {
             names,
             document: document.to_string(),
+            avoided: Default::default(),
         }))
     }
 
@@ -832,38 +849,6 @@ impl Vault {
         let names = Arc::new(VaultNames::new(self.access.clone(), owner.clone(), table));
         doors.insert(owner.clone(), Arc::clone(&names));
         Ok(names)
-    }
-
-    /// Remove `owner`'s table, after its Project or Document record: a
-    /// delete stopped between them leaves a table with no owner, which
-    /// nothing reads and the next open removes ([`sweep_orphan_names`]).
-    fn delete_names_locked(&self, _lock: &WriteLock<'_>, owner: &Owner) -> Result<(), VaultError> {
-        self.check_alive()?;
-        // Its door goes with its record, whether or not the table follows.
-        self.name_doors().remove(owner);
-        // A test stops a delete here, its record gone and its table kept.
-        if self
-            .access
-            .fault(ObjectKind::Names, owner.id(), Stage::BeforeRename)
-        {
-            return Err(VaultError::Crashed);
-        }
-        remove_sealed(&names_path(&self.root, owner.id()))?;
-        Ok(())
-    }
-
-    /// Remove `id`'s table when neither a Project nor a Document record
-    /// owns it: what a delete whose table's removal failed left, as open
-    /// sweeps ([`sweep_orphan_names`]).
-    fn delete_orphan_names(&self, _lock: &WriteLock<'_>, id: &str) -> Result<(), VaultError> {
-        self.check_alive()?;
-        if project_path(&self.root, id).try_exists()?
-            || document_path(&self.root, id).try_exists()?
-        {
-            return Ok(());
-        }
-        remove_sealed(&names_path(&self.root, id))?;
-        Ok(())
     }
 
     fn name_doors(&self) -> MutexGuard<'_, HashMap<Owner, Arc<VaultNames>>> {
@@ -963,8 +948,8 @@ impl Vault {
         id: &str,
         change: impl FnOnce(&mut R),
     ) -> Result<R, VaultError> {
-        let record = self.updated(id, change)?;
-        self.write_record(lock, &record)?;
+        let mut record = self.updated(id, change)?;
+        self.write_record(lock, &mut record)?;
         Ok(record)
     }
 
@@ -1010,7 +995,7 @@ impl Vault {
         }
         let mut record = record.clone();
         record.settle(&stored, record.revision(), now());
-        self.write_record(&lock, &record)?;
+        self.write_record(&lock, &mut record)?;
         Ok(Saved::Written)
     }
 
@@ -1033,9 +1018,21 @@ impl Vault {
         }
     }
 
+    /// `record` as it is written, its version raised.
+    fn record_plain<R: Record>(&self, record: &mut R) -> Result<Vec<u8>, VaultError> {
+        if let Some(version) = record.version() {
+            version.raise(&self.access.device_id()?);
+        }
+        Ok(serde_json::to_vec(record).map_err(io::Error::from)?)
+    }
+
     /// Seal `record` over its file, then note it in the cached summaries.
-    fn write_record<R: Record>(&self, _lock: &WriteLock<'_>, record: &R) -> Result<(), VaultError> {
-        let json = serde_json::to_vec(record).map_err(io::Error::from)?;
+    fn write_record<R: Record>(
+        &self,
+        _lock: &WriteLock<'_>,
+        record: &mut R,
+    ) -> Result<(), VaultError> {
+        let json = self.record_plain(record)?;
         let id = record.id();
         let stamp = self.write_object(R::KIND, id, &R::path(&self.root, id), &json)?;
         let mut state = self.state();
@@ -1185,7 +1182,16 @@ impl Access {
             let _ = temp.into_temp_path().keep();
             return Err(VaultError::Crashed);
         }
-        temp.persist(path).map_err(|error| error.error)?;
+        if kind == ObjectKind::Device {
+            // Its numbers are used by what is written next: on the disk
+            // before that, or a power loss gives one twice.
+            let temp = temp.into_temp_path();
+            commit::rename(&temp, path)?;
+            let _ = temp.keep();
+            commit::sync_dir(&self.root)?;
+        } else {
+            temp.persist(path).map_err(|error| error.error)?;
+        }
         if self.fault(kind, id, Stage::AfterRename) {
             return Err(VaultError::Crashed);
         }
@@ -1289,6 +1295,20 @@ impl Access {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn own_id(&self) -> &OnceLock<String> {
+        &self.shared.own_id
+    }
+
+    pub(crate) fn ahead(&self) -> MutexGuard<'_, Ahead> {
+        self.shared.ahead.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn shown_numbers(&self) -> MutexGuard<'_, Option<Numbers>> {
+        (self.shared.numbers)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Notes that a review of `document` (`None`: not saved yet) bound
     /// `names` to its mentions.
     pub(crate) fn note_used(&self, document: Option<&str>, names: &[&str]) {
@@ -1381,6 +1401,36 @@ impl Drop for Vault {
     }
 }
 
+/// What a commit removes of Document `id`: the replies saved for it, of all
+/// `replies`, its original, its exit records, its record and its table.
+fn document_removals(id: &str, replies: &[ReplySummary]) -> Vec<commit::Entry> {
+    let mut gone = reply_removals(&ReplyOwner::Document(id.to_string()), replies);
+    gone.extend(
+        [
+            ObjectKind::Original,
+            ObjectKind::Records,
+            ObjectKind::Document,
+            ObjectKind::Names,
+        ]
+        .map(|kind| removal(kind, id)),
+    );
+    gone
+}
+
+fn reply_removals(owner: &ReplyOwner, replies: &[ReplySummary]) -> Vec<commit::Entry> {
+    (replies.iter())
+        .filter(|reply| reply.owner == *owner)
+        .map(|reply| removal(ObjectKind::Reply, &reply.id))
+        .collect()
+}
+
+fn removal(kind: ObjectKind, id: &str) -> commit::Entry {
+    commit::Entry::Remove {
+        kind,
+        id: id.to_string(),
+    }
+}
+
 fn new_document(id: String, new: NewDocument, original: Option<Original>) -> Document {
     let now = now();
     let unconverted = original.is_some() && new.markdown.is_empty();
@@ -1405,6 +1455,7 @@ fn new_document(id: String, new: NewDocument, original: Option<Original>) -> Doc
         counts: None,
         notes: String::new(),
         from_reply: None,
+        version: Default::default(),
     }
 }
 
@@ -1466,29 +1517,6 @@ fn sweep_orphans(root: &Path) {
             last_change(&dir).is_some_and(|at| at.elapsed().is_ok_and(|age| age > ORPHAN_AGE));
         if old && !in_use(&dir) {
             let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-}
-
-/// Remove the tables of names whose owner has neither a Project nor a
-/// Document record: what a delete stopped after its owner's record left.
-/// A table is written only under the lock, after its owner's check, so
-/// none is ever written ahead of its record.
-fn sweep_orphan_names(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root.join("names")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(id) = (name.to_str())
-            .and_then(|name| name.strip_suffix(".enc"))
-            .filter(|id| is_id(id))
-        else {
-            continue;
-        };
-        let gone = |path: PathBuf| matches!(path.try_exists(), Ok(false));
-        if gone(project_path(root, id)) && gone(document_path(root, id)) {
-            let _ = remove_sealed(&names_path(root, id));
         }
     }
 }

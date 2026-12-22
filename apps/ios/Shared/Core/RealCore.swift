@@ -824,7 +824,7 @@ private let typingSignposter = OSSignposter(subsystem: "io.github.lawkitt.mdoc",
 final class RealSession: DocumentSession, @unchecked Sendable {
     let id: DocumentID
     let created = Date()
-    private let ffi = MdocFFI.DocumentSession()
+    private let ffi: MdocFFI.DocumentSession
     // Strong: a session keeps its library open while it is used.
     private let library: RealLibrary
     private let lock = NSLock()
@@ -880,6 +880,7 @@ final class RealSession: DocumentSession, @unchecked Sendable {
     ) {
         self.id = id
         self.library = library
+        ffi = MdocFFI.DocumentSession.inVault(vault: library.vault)
         self.source = source
         chosenPlace = (title, projectID)
         self.ocrStarted = ocrStarted
@@ -1399,6 +1400,7 @@ final class RealSession: DocumentSession, @unchecked Sendable {
             // of: Fix the words clears it (#1961). Review opens the
             // document again, which proposes one written out whole.
             case .fixWords(let wording, let alias)?: .partlyHidden(wording: wording, alias: alias)
+            case .otherAlias(let alias)?: .aliasIsAName(alias: alias)
             case .reopen?, nil: .namesNotReplaced(Int(count))
             }
         case nil: nil
@@ -1526,10 +1528,12 @@ final class RealSession: DocumentSession, @unchecked Sendable {
         try core { try ffi.checkSelection(vault: library.vault, range: range.textRange) }
     }
 
-    func recordCopy(_ text: String) {
-        // The text has left already: a record that can't be written
-        // leaves its aliases restoring no one.
-        try? core { try ffi.recordCopy(vault: library.vault, text: text) }
+    func readCopy(_ text: String) -> (@Sendable () -> Void)? {
+        // The text leaves all the same: a record that can't be read or
+        // written leaves its aliases restoring no one.
+        let (ffi, vault) = (ffi, library.vault)
+        guard let copy = try? core({ try ffi.readCopy(vault: vault, text: text) }) else { return nil }
+        return { try? ffi.writeCopy(vault: vault, copy: copy) }
     }
 
     func replaceSelection(_ range: SourceRange) throws -> SelectionReplacement {

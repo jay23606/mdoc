@@ -169,7 +169,7 @@ pub(crate) struct ReviewUi {
     pub(crate) unopened: bool,
     /// The aliases each exit carried before the document's first save,
     /// read over its table in memory: its first save records them.
-    unsaved_exits: Vec<Vec<mdoc_vault::HandedAlias>>,
+    unsaved_exits: Vec<mdoc_vault::exits::Unsaved>,
     /// Writes an entry's time; renders and tests fix it.
     clock: fn() -> String,
 }
@@ -246,18 +246,32 @@ impl ReviewUi {
     }
     /// An exit before the first save carried `aliases`: kept for it.
     pub(crate) fn keep_exit(&mut self, aliases: Vec<mdoc_vault::HandedAlias>) {
-        if !aliases.is_empty() && !self.unsaved_exits.contains(&aliases) {
-            self.unsaved_exits.push(aliases);
+        // In no Project: a document is filed once it is saved.
+        let project = None;
+        let exit = mdoc_vault::exits::Unsaved { project, aliases };
+        if !exit.aliases.is_empty() && !self.unsaved_exits.contains(&exit) {
+            self.unsaved_exits.push(exit);
         }
     }
+    /// What the exits kept for the first save handed out.
+    pub(crate) fn handed_before(&self) -> impl Iterator<Item = &mdoc_vault::HandedAlias> {
+        self.unsaved_exits.iter().flat_map(|exit| &exit.aliases)
+    }
     /// The exits kept for the first save, taken to be recorded.
-    pub(crate) fn take_unsaved_exits(&mut self) -> Vec<Vec<mdoc_vault::HandedAlias>> {
+    pub(crate) fn take_unsaved_exits(&mut self) -> Vec<mdoc_vault::exits::Unsaved> {
         std::mem::take(&mut self.unsaved_exits)
     }
     /// The review names through `door` from now on.
     pub(crate) fn set_door(&mut self, door: ReviewDoor) {
         door.attach(&mut self.review);
         self.door = door;
+    }
+    /// Its new names take the numbers of `vault`, now open, so filing it
+    /// renumbers none of them.
+    pub(crate) fn number_in(&self, vault: &mdoc_vault::Vault) {
+        if let ReviewDoor::Memory(names) = &self.door {
+            names.draw_from(vault.counter());
+        }
     }
     /// The table in memory it names in; none once it names in the Vault.
     pub(crate) fn memory_names(&self) -> Option<std::sync::Arc<mdoc_pii::local_names::LocalNames>> {

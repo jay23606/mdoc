@@ -236,10 +236,12 @@ protocol DocumentSession: AnyObject, Sendable {
     /// with proposals in it, and its copy is marked. Reads the Vault: call
     /// it off the main thread.
     func checkSelection(_ range: SourceRange) throws -> SelectionCheck
-    /// A hand copy of `text` was made: the Vault records the aliases it
-    /// carried, so a reply restores them (#1955 decision 7); before the
-    /// first save, that save does. Never refuses. Off the main thread.
-    func recordCopy(_ text: String)
+    /// A hand copy of `text`, just taken from the document: reads the aliases
+    /// it carries now, so a reply restores them (#1955 decision 7). Call what
+    /// it returns once the copy is made, off the main thread: it records them,
+    /// in the Vault or, before the first save, with that save. A copy never
+    /// made is no exit: call nothing. Never refuses.
+    func readCopy(_ text: String) -> (@Sendable () -> Void)?
     /// Replace N and copy: the proposals in `range` or across its edges
     /// replaced as the review's Replace does, one "Replace in selection"
     /// undo step (none when nothing was replaced). Its `range` is the one

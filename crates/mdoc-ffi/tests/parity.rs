@@ -77,15 +77,26 @@ fn identities(json: &str) -> Vec<Captured> {
         .collect()
 }
 
+/// `names` as a document brings them, under their aliases.
+fn incoming(names: &[Captured]) -> mdoc_vault::names::Incoming {
+    let names = (names.iter())
+        .map(|name| {
+            let words: Vec<&str> = name.originals.iter().map(String::as_str).collect();
+            mdoc_vault::names::IncomingName::new(&name.alias, name.category, &words)
+        })
+        .collect();
+    mdoc_vault::names::Incoming {
+        names,
+        ..Default::default()
+    }
+}
+
 /// The names `names` in `review`'s door, under their aliases, and their
 /// wordings in `source` proposed, as desktop opens a Project member.
 fn propose_names(review: &mut Review, names: &[Captured], source: &str) {
-    let door = review.names();
-    for name in names {
-        let wordings: Vec<&str> = name.originals.iter().map(String::as_str).collect();
-        door.new_name(name.category, &wordings, Some(&name.alias))
-            .unwrap();
-    }
+    let mut table = mdoc_vault::NamesTable::default();
+    mdoc_vault::names::admit(&incoming(names), &mut table, &mut Default::default()).unwrap();
+    mdoc_vault::MemoryNames::of(table).attach(review);
     review.propose_known(source);
 }
 
@@ -277,7 +288,8 @@ fn the_demo_docx_with_injected_candidates_matches_desktop_and_goldens() {
     let scratch = Scratch::new("docx-vault");
     let vault = Vault::open(scratch.0.join("vault").display().to_string(), KEY.to_vec()).unwrap();
     let saved = session.save_into_vault(vault.clone()).unwrap();
-    session.record_copy(vault.clone(), copied.clone()).unwrap();
+    let copy = session.read_copy(vault.clone(), copied.clone()).unwrap();
+    session.write_copy(vault.clone(), copy.unwrap()).unwrap();
     let from = SharedFrom::Document { id: saved.id };
     let restored = vault.restore_text(from, reply).unwrap();
     assert_eq!(restored.text, desktop.text);
@@ -299,17 +311,8 @@ fn vault_with_project(scratch: &Scratch, names: &[Captured]) -> (Arc<Vault>, Str
                 ..Default::default()
             })
             .unwrap();
-        let table = (store.names(&mdoc_vault::Owner::Project(project.id.clone()))).unwrap();
-        for name in names {
-            let wordings: Vec<&str> = name.originals.iter().map(String::as_str).collect();
-            (mdoc_pii::names::Names::new_name(
-                table.as_ref(),
-                name.category,
-                &wordings,
-                Some(&name.alias),
-            ))
-            .unwrap();
-        }
+        let owner = mdoc_vault::Owner::Project(project.id.clone());
+        store.admit_new(&owner, &incoming(names)).unwrap();
         project.id
     };
     let vault = Vault::open(root.display().to_string(), KEY.to_vec()).unwrap();

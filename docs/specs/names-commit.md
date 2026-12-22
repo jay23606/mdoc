@@ -31,9 +31,7 @@ staged, then published by one small record. In order:
    is `VaultError::TooLarge` with that kind and id, as for any write,
    and nothing is written.
 2. Each entry's folder takes a new file, a `Put`'s made if missing: one
-   that does not is an error, and nothing is published, so a Project
-   delete that cannot write one of its Documents leaves it in the
-   Project. Each sealed `Put` is then written and synced to
+   that does not is an error, and nothing is published. Each sealed `Put` is then written and synced to
    `commit/<kind>-<id>.enc`, in a folder at the Vault's root that no scan
    lists.
 3. `commit.enc` at the root, sealed under a new `ObjectKind::Commit`,
@@ -78,9 +76,12 @@ staged, then published by one small record. In order:
 - A move's entries: the Document, the destination's table and a new
   Project's record; its exit records stay where they are. The source's table,
   which a move does not change, is not written (Decision 69).
+- A Project's delete is one commit too: each Document's move, or the removal
+  of it with its replies, original, exit records and table; then its own
+  replies, AI activity, exit records, record and table. So is a Document's.
 - `WriteStep` reports each staged write, `ObjectKind::Commit`, and each
   rename and removal: a crash at any of them leaves, after reopening, the
-  whole move or none of it.
+  whole move or delete, or none of it.
 
 ## The handle after a commit
 
@@ -152,12 +153,28 @@ pub struct ReadAt { pub document: u64, pub project: u64, pub names: u64 }
   the review of a document not stored yet, which nothing can have moved.
 - Both read from the owner's one `VaultNames`.
 
+## Versions
+
+- Each name of a table, each document and each AI Reply keeps a version: one
+  count per device that changed it, under the id in `device.enc`. A transfer
+  tells by it an edit on one device from edits on both
+  ([ADR 0127](../adr/0127-cross-device-p2p-vault-transfer.md)).
+- The write raises it, over the stored version: no caller does, and a stale
+  copy lowers none. A document or reply is raised by each write of it, a name
+  only by a write that changes it.
+- A version compares copies of one record of one owner: a name's in a table
+  it joins starts there.
+
 ## Before the Vault
 
 - A phone's `DocumentSession` names what it finds before
   `save_into_vault` or `join_project` gives it a Vault. Until then its
   review holds a `MemoryNames`: the table's rules over a `NamesTable` in
   memory, with no file.
+- Once its Vault is open, that table draws the Vault's numbers
+  (`Vault::counter`), so its names keep them wherever they are filed. A letter
+  begun before that counts from 1: its first save, or a move, may renumber a
+  name, and a copy made before reads as its own names in its box only.
 - A session that has named nothing takes the `VaultNames` of the Project
   it joins at once (Decision 24).
 - Otherwise its first save, or `join_project`, calls `admit_new`: one

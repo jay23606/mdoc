@@ -3,8 +3,11 @@
 //! table), Projects and Documents a test starts from.
 #![allow(dead_code, reason = "each test file uses its own part")]
 
-use mdoc_pii::{Category, names::Names};
-use mdoc_vault::{DocumentOrigin, NewDocument, NewProject, Owner, Project, SourceKind, Vault};
+use mdoc_pii::Category;
+use mdoc_vault::{
+    DocumentOrigin, NewDocument, NewProject, Owner, Project, SourceKind, Vault,
+    names::{Incoming, IncomingName},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -91,16 +94,23 @@ pub fn person(alias: &str, originals: &[&str]) -> Person {
     }
 }
 
-/// `names` made in `owner`'s table, each under its alias: a generated one
-/// when it is the next.
+/// `names` in `owner`'s table, each under its alias: they come there as a
+/// document's names do, which keep theirs.
 pub fn seed(vault: &Vault, owner: &Owner, names: &[Person]) {
-    let door = vault.names(owner).unwrap();
-    for name in names {
-        let wordings: Vec<&str> = name.originals.iter().map(|w| w.as_ref()).collect();
-        let next = door.next_alias(name.category) == Some(name.alias.clone());
-        let alias = (name.custom || !next).then_some(name.alias.as_str());
-        (door.new_name(name.category, &wordings, alias)).unwrap();
-    }
+    let names = (names.iter())
+        .map(|name| {
+            let words: Vec<&str> = name.originals.iter().map(|w| w.as_ref()).collect();
+            IncomingName {
+                custom: name.custom,
+                ..IncomingName::new(&name.alias, name.category, &words)
+            }
+        })
+        .collect();
+    let incoming = Incoming {
+        names,
+        ..Default::default()
+    };
+    vault.admit_new(owner, &incoming).unwrap();
 }
 
 /// A Project holding `names` in its table.
@@ -115,10 +125,29 @@ pub fn new_project(vault: &Vault, name: &str, names: &[Person]) -> Project {
     project
 }
 
+/// The aliases Document `document`'s review places in its text, for one that
+/// names everyone of its table.
+pub fn placed(vault: &Vault, document: &str) -> std::collections::HashSet<String> {
+    let owner = match vault.document(document).unwrap().project {
+        Some(project) => Owner::Project(project),
+        None => Owner::Document(document.into()),
+    };
+    let table = vault.names(&owner).unwrap().table();
+    (table.names.iter())
+        .flat_map(|name| std::iter::once(&name.alias).chain(&name.earlier))
+        .cloned()
+        .collect()
+}
+
 /// A hand copy of `text` from Document `document`, recorded as an exit: a
 /// reply restores only an alias an exit carried (#1955 decision 9).
 pub fn copied(vault: &Vault, document: &str, text: &str) {
-    let exit = mdoc_vault::Exit::AsIs { document, text };
+    let placed = placed(vault, document);
+    let exit = mdoc_vault::Exit::AsIs {
+        document,
+        text,
+        placed: &placed,
+    };
     vault.exit(exit).unwrap();
 }
 

@@ -7,6 +7,7 @@
 //!   .lock                    advisory lock, held only for a write
 //!   manifest.enc             cache of summaries
 //!   user-lists.enc           user-wide Always and Never lists
+//!   device.enc               this device's id and the numbers it gave
 //!   projects/<id>.enc        Project record
 //!   docs/<id>/doc.enc        Document record
 //!   docs/<id>/original.enc   the Document's Source Original, as imported
@@ -29,6 +30,7 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 mod clock;
+mod device;
 mod disk;
 pub mod exits;
 mod manifest;
@@ -38,6 +40,8 @@ mod records;
 pub mod recovery;
 pub mod replies;
 mod seal;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod vault;
 
 #[cfg(all(debug_assertions, feature = "headless-renders"))]
@@ -82,6 +86,8 @@ pub enum ObjectKind {
     Records,
     /// The exit records made under a Project (`records/<id>.enc`).
     ProjectRecords,
+    /// This device's id and the numbers it gave (`device.enc`).
+    Device,
 }
 
 impl ObjectKind {
@@ -99,6 +105,7 @@ impl ObjectKind {
             Self::Commit => 9,
             Self::Records => 10,
             Self::ProjectRecords => 11,
+            Self::Device => 12,
         }
     }
 
@@ -115,6 +122,7 @@ impl ObjectKind {
             Self::Commit => "commit",
             Self::Records => "exit records",
             Self::ProjectRecords => "Project exit records",
+            Self::Device => "device",
         }
     }
 }

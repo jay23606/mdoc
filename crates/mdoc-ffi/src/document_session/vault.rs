@@ -52,6 +52,8 @@ pub enum WrittenOutRemedy {
     FixWords { wording: String, alias: String },
     /// Close and reopen the document to review it.
     Reopen,
+    /// `alias` spells a name the Vault knows: rename it.
+    OtherAlias { alias: String },
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -225,6 +227,7 @@ impl DocumentSession {
         let by_hand = self.by_hand.load(Ordering::Relaxed);
         if let Some(document) = self.lock_document().as_mut() {
             document.run_owed_rules(by_hand);
+            document.record_kept_exits(&vault);
         }
         let mut pending = {
             let guard = self.lock_document();
@@ -402,9 +405,10 @@ impl DocumentSession {
     /// proposal and no Keep, the step that lets it leave (#1961): Fix the
     /// words of the alias that covers a known wording only in part; else,
     /// for a whole known wording written out, reopening it, which proposes
-    /// that wording. `None` for any other state, for a known wording
-    /// around a word its Not a name or Keep excuses, and for a lone word
-    /// of a known name: no step proposes those.
+    /// that wording; else another alias for the one that spells a known
+    /// wording. `None` for any other state, for a known wording around a
+    /// word its Not a name or Keep excuses, and for a lone word of a known
+    /// name: no step proposes those (#2017).
     pub fn written_out_remedy(&self, vault: Arc<Vault>) -> Option<WrittenOutRemedy> {
         let id = {
             let guard = self.lock_document();
@@ -425,44 +429,90 @@ impl DocumentSession {
                 Some(WrittenOutRemedy::FixWords { wording, alias })
             }
             mdoc_vault::WrittenOut::Whole { .. } => Some(WrittenOutRemedy::Reopen),
+            mdoc_vault::WrittenOut::AsAlias { alias } => {
+                Some(WrittenOutRemedy::OtherAlias { alias })
+            }
             mdoc_vault::WrittenOut::AroundMark { .. } | mdoc_vault::WrittenOut::Word { .. } => None,
         }
     }
 
-    /// `text` left the document as it is, a copy by hand (#1955 decision
-    /// 7): never refused. Saved, the Vault records the aliases it carried;
-    /// before its first save, the session keeps them for that save. Call it
-    /// once the copy is made.
-    pub fn record_copy(&self, vault: Arc<Vault>, text: String) -> Result<(), CoreError> {
-        let id = {
-            let mut guard = self.lock_document();
-            let document = guard.as_mut().ok_or_else(no_document)?;
-            if document.review.keep_exit(&text) {
-                return Ok(());
+    /// `text` leaves the document as it is, a copy by hand (#1955 decision
+    /// 7): never refused. Reads the aliases it carries now: call it as the
+    /// text is taken, before anything can change the document. It keeps and
+    /// writes nothing: once the copy is made, [`Self::write_copy`] does.
+    pub fn read_copy(
+        &self,
+        vault: Arc<Vault>,
+        text: String,
+    ) -> Result<Option<Arc<HandCopy>>, CoreError> {
+        let (id, placed) = {
+            let guard = self.lock_document();
+            let document = guard.as_ref().ok_or_else(no_document)?;
+            if let Some(exit) = document.review.read_unsaved(&text) {
+                return Ok(Some(Arc::new(HandCopy::Unsaved(exit))));
             }
             let Some(place) = document.vault.as_ref() else {
-                return Ok(());
+                return Ok(None);
             };
             match (&place.id, &place.project) {
-                (Some(id), _) => id.clone(),
+                (Some(id), _) => (id.clone(), document.review.review.placed_aliases()),
                 // In a Project, not saved yet: read over its table, whose
                 // ids the first save keeps.
                 (None, Some(project)) => {
-                    let owner = mdoc_vault::Owner::Project(project.clone());
+                    let owner = Owner::Project(project.clone());
                     let table = vault.store().names(&owner)?.table();
-                    let aliases = mdoc_vault::exits::carried(&table, &text, &[]);
-                    document.review.keep_aliases(aliases);
-                    return Ok(());
+                    let review = &document.review;
+                    let exit = review.read_unsaved_over(Some(project.clone()), &table, &text);
+                    return Ok(Some(Arc::new(HandCopy::Unsaved(exit))));
                 }
-                (None, None) => return Ok(()),
+                (None, None) => return Ok(None),
             }
         };
-        let exit = mdoc_vault::Exit::AsIs {
-            document: &id,
-            text: &text,
-        };
-        vault.store().exit(exit)?;
+        let (owner, aliases) = vault.store().read_exit(&id, &text, &placed)?;
+        Ok(Some(Arc::new(HandCopy::Saved {
+            document: id,
+            owner,
+            aliases,
+        })))
+    }
+
+    /// The copy [`Self::read_copy`] read was made: records what it carried,
+    /// whatever changed since; one read before the first save waits for that
+    /// save, unless it was made meanwhile. Off the main thread.
+    pub fn write_copy(&self, vault: Arc<Vault>, copy: Arc<HandCopy>) -> Result<(), CoreError> {
+        match copy.as_ref() {
+            HandCopy::Saved {
+                document,
+                owner,
+                aliases,
+            } => (vault.store()).record_read(document, owner, aliases.clone())?,
+            HandCopy::Unsaved(exit) => {
+                if let Some(document) = self.lock_document().as_mut() {
+                    document.review.keep_exit(exit.clone());
+                    document.record_kept_exits(&vault);
+                }
+            }
+        }
         Ok(())
+    }
+}
+
+/// A hand copy as its text was taken: the aliases it carried.
+#[derive(uniffi::Object)]
+pub enum HandCopy {
+    Saved {
+        document: String,
+        owner: Owner,
+        aliases: Vec<mdoc_vault::HandedAlias>,
+    },
+    Unsaved(mdoc_vault::exits::Unsaved),
+}
+
+#[cfg(test)]
+impl DocumentSession {
+    /// A hand copy read and recorded at once.
+    pub(crate) fn record_copy(&self, vault: Arc<Vault>, text: String) -> Result<(), CoreError> {
+        (self.read_copy(vault.clone(), text)?).map_or(Ok(()), |copy| self.write_copy(vault, copy))
     }
 }
 
@@ -539,6 +589,7 @@ impl Document {
         // finding 3).
         if let Some(id) = place.id.clone() {
             if !self.review.stands_in() {
+                self.record_kept_exits(vault);
                 return Ok(());
             }
             let owner = match &place.project {
@@ -548,8 +599,8 @@ impl Document {
             let door = vault.door_for(Some(&id), &owner)?;
             let admit = |incoming: &_| Ok(vault.store().admit_new(&owner, incoming)?);
             self.review.adopt(door, admit)?;
-            let exits = self.review.take_unsaved_exits();
-            return Ok(vault.store().record_unsaved(&id, exits)?);
+            self.record_kept_exits(vault);
+            return Ok(());
         }
         let store = vault.store();
         let new = NewDocument {
@@ -588,9 +639,19 @@ impl Document {
         let door = vault.door_for(Some(&created.id), &owner)?;
         let admit = |incoming: &_| Ok(vault.store().admit_new(&owner, incoming)?);
         self.review.adopt(door, admit)?;
-        // The exits before this save, under the ids it kept.
-        let exits = self.review.take_unsaved_exits();
-        Ok(vault.store().record_unsaved(&created.id, exits)?)
+        self.record_kept_exits(vault);
+        Ok(())
+    }
+
+    /// The exits before the first save, recorded under the ids it kept, once
+    /// it is made. Those that can't be are kept, and every save tries again:
+    /// no text stays unsaved for them.
+    fn record_kept_exits(&mut self, vault: &Vault) {
+        let id = self.vault.as_ref().and_then(|place| place.id.as_deref());
+        if let Some(id) = id.filter(|_| !self.review.stands_in()) {
+            let record = |exits: &_| vault.store().record_unsaved(id, exits);
+            let _ = self.review.record_unsaved_exits(record);
+        }
     }
 
     /// The document is saved as it was when `pending` was taken.

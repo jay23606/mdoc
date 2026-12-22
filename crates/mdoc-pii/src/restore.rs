@@ -1344,6 +1344,10 @@ pub enum WrittenOut {
     /// A whole known wording written out where no mark stands: a review
     /// opened over the text proposes it.
     Whole { wording: String },
+    /// A whole known wording an alias spells, alone or with the words beside
+    /// it, where a review proposes nothing (#2016): another alias for that
+    /// name.
+    AsAlias { alias: String },
     /// A whole known wording around a word its Not a name or Keep excuses,
     /// which no review proposes over that mark.
     AroundMark { wording: String },
@@ -1353,8 +1357,8 @@ pub enum WrittenOut {
 
 /// What [`unmarked`] counts in `text`, as the step that clears it would
 /// read it: a known wording hidden in part first, then a whole one clear
-/// of the marks that excuse, then one around such a mark, then a lone
-/// word. `None` where it counts nothing, and past a wording hidden in
+/// of the marks that excuse, then one an alias spells, then one around such
+/// a mark, then a lone word. `None` where it counts nothing, and past a wording hidden in
 /// part where it reads the text otherwise than written.
 pub fn written_out(text: &str, names: &RestoreMap, marks: &Marks<'_>) -> Option<WrittenOut> {
     let mut partly = names.partly_covered(text, marks);
@@ -1373,9 +1377,17 @@ pub fn written_out(text: &str, names: &RestoreMap, marks: &Marks<'_>) -> Option<
     let whole = |r: &Range<usize>| whole.iter().any(|(w, _)| w == r);
     let marked =
         |r: &Range<usize>| (marks.excused.iter()).any(|e| e.start < r.end && r.start < e.end);
-    if let Some((range, _)) = (places.iter()).find(|(r, _)| whole(r) && !marked(r)) {
+    let alias_of =
+        |r: &Range<usize>| (replaced.iter()).find(|at| at.start < r.end && r.start < at.end);
+    if let Some((range, _)) =
+        (places.iter()).find(|(r, _)| whole(r) && !marked(r) && alias_of(r).is_none())
+    {
         let wording = text[range.clone()].to_string();
         return Some(WrittenOut::Whole { wording });
+    }
+    if let Some(at) = (places.iter()).find_map(|(r, _)| alias_of(r).filter(|_| whole(r))) {
+        let alias = text[at.clone()].to_string();
+        return Some(WrittenOut::AsAlias { alias });
     }
     if let Some((range, _)) = (places.iter()).find(|(r, _)| whole(r)) {
         let wording = text[range.clone()].to_string();
@@ -1389,23 +1401,37 @@ pub fn written_out(text: &str, names: &RestoreMap, marks: &Marks<'_>) -> Option<
 
 /// Whether `text` is, or holds, a spelling the reply matcher reads as a
 /// generated alias (`PERSON_1`, `person 1`, `PERSON-1-led`).
-pub fn holds_generated_alias(text: &str) -> bool {
+fn holds_generated_alias(text: &str) -> bool {
     !generated_tokens(text, &|_| None).is_empty()
 }
 
-/// Whether `alias` is a generated alias as mdoc writes one (`PERSON_1`).
-pub fn is_generated_alias(alias: &str) -> bool {
-    matched_alias(alias).as_deref() == Some(alias)
+/// Each generated alias `text` holds in any spelling a reply reads as one
+/// (`PERSON_7` for `person 7`).
+pub fn aliases_in(text: &str) -> HashSet<String> {
+    (alias_places(text).into_iter())
+        .map(|(_, alias)| alias)
+        .collect()
 }
 
-/// The generated alias the matcher reads all of `written` as, if any.
-fn matched_alias(written: &str) -> Option<String> {
-    match generated_tokens(written, &|_| None).as_slice() {
-        [(range, (category, number), _)] if *range == (0..written.len()) => {
-            Some(format!("{}_{number}", category.token()))
-        }
-        _ => None,
-    }
+/// [`aliases_in`], each where it stands.
+pub fn alias_places(text: &str) -> Vec<(Range<usize>, String)> {
+    (generated_tokens(text, &|_| None).into_iter())
+        .map(|(range, (category, number), _)| (range, format!("{}_{number}", category.token())))
+        .collect()
+}
+
+/// Whether `alias` is, or holds, one only mdoc gives, in any spelling: a
+/// generated alias, or a Personal document's (`SURNAME_P1`, ADR 0129), any
+/// word and a `P` number.
+pub fn reserved_alias(alias: &str) -> bool {
+    let parts: Vec<&str> = (alias.split(['_', '-']))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let personal = |part: &str| {
+        let number = part.strip_prefix(['P', 'p']).unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    };
+    holds_generated_alias(alias) || parts.iter().skip(1).any(|part| personal(part))
 }
 
 /// Generated-alias candidates: a category token in any case, one separator

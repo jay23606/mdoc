@@ -10,7 +10,6 @@ use crate::names::{Owner, TableReplies};
 use crate::{
     ObjectKind, VaultError,
     clock::now,
-    manifest::reply_path,
     new_id,
     records::{Document, Reply, ReplyOwner},
 };
@@ -105,7 +104,7 @@ impl Vault {
             None => reply_to(&titles),
         };
         let app = app_name(&delivery.app);
-        let reply = Reply {
+        let mut reply = Reply {
             id: new_id()?,
             owner: ReplyOwner::Project(project.to_string()),
             title: title.chars().take(TITLE_CHARS).collect(),
@@ -113,6 +112,7 @@ impl Vault {
             tokens: table.name_tokens(&delivery.markdown, &votes, &[]),
             markdown: delivery.markdown,
             created: now(),
+            version: Default::default(),
         };
         let restored = table.restore_reply(&reply);
         let mut unresolved: Vec<String> = Vec::new();
@@ -122,7 +122,7 @@ impl Vault {
                 unresolved.push(token.to_string());
             }
         }
-        self.write_reply(&lock, &reply)?;
+        self.write_reply(&lock, &mut reply)?;
         let mut document = None;
         let rest = || -> Result<AiActivity, VaultError> {
             if delivery.as_document {
@@ -145,14 +145,11 @@ impl Vault {
             Err(error) => {
                 // Take back what was written, so a retry saves no second
                 // copy; a handle stopped by a fault takes nothing back.
+                let mut written = vec![super::removal(ObjectKind::Reply, &reply.id)];
                 if let Some(id) = &document {
-                    let _ = self.delete_document_locked(&lock, id);
+                    written.extend(super::document_removals(id, &[]));
                 }
-                if self.check_alive().is_ok()
-                    && super::remove_sealed(&reply_path(&self.root, &reply.id)).is_ok()
-                {
-                    let _ = self.forget_deleted::<Reply>(&reply.id);
-                }
+                let _ = self.commit(&lock, written);
                 return Err(error);
             }
         };

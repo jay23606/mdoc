@@ -4,15 +4,18 @@
 //!
 //! A review holds an `Arc<dyn Names>` and no list of names: every alias,
 //! category, wording and link it shows is read through it.
+mod numbers;
 mod rules;
 mod table;
+mod version;
 
 use super::Category;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
-pub use rules::NewId;
+pub use numbers::{BLOCK, Counter, Drawn, Giver, Numbers};
 pub use table::{By, Decision, Door, Holds, Name, NamesTable, Standing, Wording, apply};
+pub use version::Version;
 
 /// A name's id: 32 lowercase hex digits ([`crate::new_key`]). It never
 /// changes, and a name is never removed.
@@ -80,8 +83,7 @@ pub enum NameError {
     Changed,
     /// The owner, or the acting document's place in it, is gone.
     Gone,
-    /// Every generated alias of the category, up to
-    /// [`crate::restore::MAX_ALIAS_NUMBER`], is held or was.
+    /// The device gave every number of the category it has ([`BLOCK`]).
     NoAlias(Category),
     /// The write failed; nothing changed.
     Store(String),
@@ -361,6 +363,13 @@ pub trait Names: Send + Sync {
     fn names(&self) -> Vec<NameView>;
     /// The name that holds `alias`, current or earlier.
     fn alias_holder(&self, alias: &str) -> Option<NameId>;
+    /// From now on it gives no name one of `aliases`, which the text of
+    /// this door's document holds, or shows for a find of no name.
+    fn avoid(&self, aliases: HashSet<String>);
+    /// A scan that may make as many as `names` new names of each category
+    /// begins; none, it is over. The Vault then keeps their numbers in one
+    /// write, not one per name. More than were expected may come.
+    fn expect(&self, _names: &[(Category, u64)]) {}
     /// The alias a new name of `category` would get now: gives nothing.
     /// `None` when every number is spent.
     fn next_alias(&self, category: Category) -> Option<String>;

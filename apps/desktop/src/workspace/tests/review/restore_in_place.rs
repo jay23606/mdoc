@@ -107,6 +107,11 @@ fn captured_replies_restore_completely_in_the_reply_view(cx: &mut TestAppContext
         let view = active(&tabs, cx);
         // The names it was sent with are in its table: the reply view
         // reads them there.
+        let vault = vault(&tabs, cx);
+        let document = (vault.documents().into_iter())
+            .find(|document| document.title == name)
+            .unwrap();
+        let owner = mdoc_vault::Owner::Document(document.id);
         view.update(cx, |view, cx| {
             let names = view.pii.vault_names().expect("a Vault document");
             for e in &identities {
@@ -120,14 +125,23 @@ fn captured_replies_restore_completely_in_the_reply_view(cx: &mut TestAppContext
                         }
                     }
                     None => {
-                        names
-                            .new_name(e.category, &originals, Some(&e.alias))
-                            .unwrap();
+                        seed_alias(&vault, &owner, e.category, &originals, &e.alias);
                     }
                 }
             }
             view.review_changed(cx);
         });
+        // It was sent with them, its review having placed each.
+        let mdoc_vault::Owner::Document(id) = &owner else {
+            unreachable!("an Unfiled document")
+        };
+        let placed = identities.iter().map(|e| e.alias.clone()).collect();
+        let sent = mdoc_vault::Exit::AsIs {
+            document: id,
+            text: sent,
+            placed: &placed,
+        };
+        vault.exit(sent).unwrap();
         open_share(&view, cx);
         fill(&view, &read("reply.md"), cx);
         assert_eq!(reply_view_text(&view, cx), read("expected.md"), "{name}");
