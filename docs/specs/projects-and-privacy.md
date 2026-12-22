@@ -82,10 +82,10 @@ in [CONTEXT.md](../../CONTEXT.md).
   that group. One whose names two or more groups hold comes apart in the
   document, with a notice
   ([#1527](https://github.com/lawkitt/mdoc/issues/1527), Decision 21).
-- A forgotten name's alias that a moving document's text still shows stays
-  reserved where it goes, and restores nothing there; where that place
-  gives the alias to another name, the move rewrites it to one the place
-  never gave ([#1527](https://github.com/lawkitt/mdoc/issues/1527),
+- A forgotten name a moving document still shows takes its alias where it goes
+  if known there, and restores; else its alias stays reserved and restores
+  nothing, rewritten to one never given there when another name has it
+  ([#1527](https://github.com/lawkitt/mdoc/issues/1527),
   Decision 22).
 - A document's Undo of a merge unmerges it in the Project's table, and every
   member follows ([#1527](https://github.com/lawkitt/mdoc/issues/1527),
