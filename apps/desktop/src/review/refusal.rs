@@ -9,6 +9,7 @@
 
 use super::text;
 use crate::shelf::{Readiness, ShelfDocument};
+use mdoc_session::leaving::WrittenOutRemedy;
 
 /// The one step that resolves a refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,22 +124,22 @@ impl Refusal {
 
     /// A refusal for a name written out where the review shows nothing to
     /// act on, naming the step that clears what the Vault counts first
-    /// (`Vault::written_out`, #1961); else this refusal as it is.
-    pub(crate) fn naming(self, written_out: Option<mdoc_vault::WrittenOut>) -> Self {
-        match written_out {
-            Some(mdoc_vault::WrittenOut::PartlyHidden { wording, alias }) => Self {
+    /// (`mdoc_session::leaving::written_out_remedy`, #1961); else this refusal as it is.
+    pub(crate) fn naming(self, remedy: Option<WrittenOutRemedy>) -> Self {
+        match remedy {
+            Some(WrittenOutRemedy::FixWords { wording, alias }) => Self {
                 reason: Reason::PartlyHidden { wording, alias },
                 step: None,
             },
-            Some(mdoc_vault::WrittenOut::AsAlias { alias }) => Self {
+            Some(WrittenOutRemedy::OtherAlias { alias }) => Self {
                 reason: Reason::AliasIsName(alias),
                 step: None,
             },
-            Some(mdoc_vault::WrittenOut::Whole { .. }) => Self {
+            Some(WrittenOutRemedy::Reopen) => Self {
                 reason: Reason::Message(text::REOPEN_TO_REVIEW),
                 step: None,
             },
-            _ => self,
+            None => self,
         }
     }
 
