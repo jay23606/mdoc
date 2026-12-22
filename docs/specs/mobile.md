@@ -20,8 +20,8 @@ implementation rules are in `apps/ios/README.md`.
 - Every rule about documents, Projects, review, aliases, file names and restore
   lives in `crates/mdoc-session`, the application core, or below;
   `crates/mdoc-ffi` holds only its bindings. The phones' import, OCR, scan
-  under heat and model setup are there too. Where a rule's outcome differs
-  from the desktop's, `App` in `src/app.rs` names both. The app lays out
+  under heat and model setup are there too. Where a rule both apps share
+  has two outcomes, `App` in `src/app.rs` names both. The app lays out
   what a snapshot says, never derives a review fact itself, and moves a rule
   it finds into the core.
 - View-model tests run the real core over temporary storage
@@ -96,7 +96,7 @@ implementation rules are in `apps/ios/README.md`.
   it holds: **Copy** for a clean selection; **Replace N and copy**, then
   **Copy with names**, when names in it are not replaced; **Copy with names**
   alone in a document never scanned. A hardware Copy key copies as written,
-  and edit mode uses the system clipboard. As every exit does, it records
+  and edit mode uses the system clipboard. It records
   the aliases it carried ([names-replies.md](names-replies.md)).
 - A selection is clean when the document was scanned and that text has not
   changed since, no proposal is pending inside it, and no name its Project

@@ -599,7 +599,7 @@ fn a_renamed_name_merged_and_saved_comes_apart_on_undo(cx: &mut TestAppContext) 
 /// there too (#1527 Decision 39).
 #[gpui::test]
 fn a_merge_into_a_name_another_member_lacks_comes_apart_on_undo(cx: &mut TestAppContext) {
-    // One category: the door links no two (names-actions.md, Merge).
+    // One category: the door links no two (names.md, The door).
     let names = [("Anna Petrova", Person)];
     let mut m = members(
         cx,
@@ -892,8 +892,10 @@ fn a_box_reply_is_saved_with_the_ids_it_was_read_with(cx: &mut TestAppContext) {
         .map(|summary| vault.reply(&summary.id).unwrap())
         .find(|stored| stored.markdown == reply)
         .expect("the box's reply is saved");
-    assert_eq!(saved.bound_ids(), [key.as_str()]);
-    let token = &saved.tokens[0];
+    let [token] = &saved.tokens[..] else {
+        panic!("{:?}", saved.tokens);
+    };
+    assert_eq!(token.name.as_deref(), Some(key.as_str()));
     assert_eq!(&saved.markdown[token.start..token.end], alias);
     assert_eq!(m.restored(&saved.id), "Boris Ivanov agrees.");
 }
