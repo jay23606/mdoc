@@ -264,6 +264,9 @@ impl Vault {
         self.load_record::<Project>(id)?;
         let (replies, _) = self.current_replies()?;
         self.retry_unopened::<Document>()?;
+        // A Project that can't be read for now may be where a document's
+        // records go: refuse, as for a document (#2034).
+        self.retry_unopened::<Project>()?;
         if let Some((members, replies)) = asked {
             let documents: BTreeSet<String> = (self.documents_in(Some(id)).into_iter())
                 .map(|summary| summary.id)
@@ -275,7 +278,10 @@ impl Vault {
                 return Ok(false);
             }
         }
-        let (mut entries, mut to) = (Vec::new(), Vec::new());
+        // Handed on from what the retries just read, before planning the
+        // moves reads the folder again and a Project unreadable since then
+        // would drop out of it (Astra on #2035).
+        let (mut entries, mut to) = (self.hand_on_records(id)?, Vec::new());
         for document in self.documents_in(Some(id)) {
             match documents {
                 ProjectDocuments::MoveToUnfiled => {
@@ -288,7 +294,6 @@ impl Vault {
                 }
             }
         }
-        entries.extend(self.hand_on_records(id)?);
         entries.extend(super::reply_removals(
             &ReplyOwner::Project(id.to_string()),
             &replies,
