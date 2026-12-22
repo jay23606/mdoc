@@ -536,10 +536,12 @@ impl DocumentView {
                 cx.listener(|this, _: &ui::CloseMenu, window, cx| this.panel_escape(window, cx)),
             )
             .on_action(cx.listener(|this, _: &mdoc_editor::Undo, window, cx| {
+                this.close_category_for_change(window, cx);
                 this.undo_last_step(window, cx);
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, _: &mdoc_editor::Redo, window, cx| {
+                this.close_category_for_change(window, cx);
                 this.redo_last_step(window, cx);
                 cx.stop_propagation();
             }))
@@ -599,10 +601,9 @@ impl DocumentView {
                             "replacement-list",
                             count,
                             cx.processor(move |this, indices: Range<usize>, window, cx| {
-                                let keys = this.pii.mapping.focus.is_focused(window);
                                 indices
                                     .map(|index| {
-                                        this.panel_row(index, entries[index].clone(), keys, cx)
+                                        this.panel_row(index, entries[index].clone(), window, cx)
                                     })
                                     .collect()
                             }),

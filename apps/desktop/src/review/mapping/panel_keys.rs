@@ -1,6 +1,6 @@
 //! The Replacements panel's keys: moving and selecting in it, and the
 //! decision keys it shares with the replacement popup.
-use super::{DropTarget, PanelCursor, PanelDrag, Scope, panel::PanelItem};
+use super::{DropTarget, PanelCursor, PanelDrag, PanelMenu, Scope, panel::PanelItem};
 use crate::{
     document::DocumentView,
     review::{APPLIED_ID, KEPT_ID},
@@ -238,12 +238,42 @@ impl DocumentView {
             true
         }
     }
+    /// A mapping change can rebuild the card without its previous picker.
+    pub(super) fn close_category_for_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pii.mapping.category_menu.menu_return.is_some() {
+            self.pii.mapping.category_menu.menu_return = Some(self.pii.focus.clone());
+        }
+        self.close_panel_menu(window, cx);
+    }
+
     /// Escape closes an open row or filter menu before anything else (#92).
-    /// Focus left on one of its items returns to the list; the search field
-    /// and the mention popup keep theirs.
+    /// Return a category menu to the popup or list. An outside click
+    /// that already focused another control keeps that focus.
     pub(super) fn close_panel_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.pii.mapping.panel_menu.take().is_none() {
+        let Some(menu) = self.pii.mapping.panel_menu.take() else {
             return false;
+        };
+        if let PanelMenu::Category(_) = menu {
+            let category = &mut self.pii.mapping.category_menu;
+            let back = category
+                .menu_return
+                .take()
+                .filter(|_| self.pii.popup.is_some());
+            if category.menu_focus.contains_focused(window, cx) {
+                // A focus-only alias dropdown can disappear when we open.
+                let target = match &back {
+                    Some(row) if row.is_rendered(window) => row,
+                    Some(_) => &self.pii.focus,
+                    None => &self.pii.mapping.focus,
+                };
+                window.focus(target, cx);
+            }
+            cx.notify();
+            return true;
         }
         let search = self.pii.mapping.search.read(cx).focus_handle(cx);
         let popup = &self.pii.focus;
@@ -654,17 +684,26 @@ impl DocumentView {
             move |bounds, _, window, _| {
                 let weak = weak.clone();
                 window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, window, cx| {
-                    let gpui::ScrollDelta::Lines(delta) = e.delta else {
-                        return;
-                    };
-                    if phase != gpui::DispatchPhase::Capture
-                        || delta.y == 0.
-                        || !bounds.contains(&e.position)
-                    {
+                    if phase != gpui::DispatchPhase::Capture || !bounds.contains(&e.position) {
                         return;
                     }
-                    cx.stop_propagation();
                     let _ = weak.update(cx, |this, cx| {
+                        let mapping = &this.pii.mapping;
+                        if matches!(mapping.panel_menu, Some(PanelMenu::Category(_))) {
+                            // Let the menu scroll. Outside it, dismiss before the
+                            // virtual list can unmount the row that owns it.
+                            if !mapping.category_scroll.bounds().contains(&e.position) {
+                                this.close_panel_menu(window, cx);
+                            }
+                            return;
+                        }
+                        let gpui::ScrollDelta::Lines(delta) = e.delta else {
+                            return;
+                        };
+                        if delta.y == 0. {
+                            return;
+                        }
+                        cx.stop_propagation();
                         window.focus(&this.pii.mapping.focus, cx);
                         // Positive deltas scroll toward the top.
                         if delta.y > 0. {
